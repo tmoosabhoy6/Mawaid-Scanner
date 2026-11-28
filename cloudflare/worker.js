@@ -7,6 +7,7 @@ import { planSync, skippedWarning, heldTourIds, keptStays } from '../src/sync-pl
 import { nkerpArrivals, readVisits, storedMoves } from '../src/nkerp.js';
 import { hash, randomToken, equal, seal, unseal } from './crypto.js';
 import { tourList, safariList, scanLogQuery, gateCountQuery, gateCounts, BATCH_LIST_SQL } from '../src/list-queries.js';
+import { ISSUED_SQL, VOIDED_SQL } from '../src/tour-list.js';
 import { ARCHIVE_DATASETS, archiveSql, archiveCutoff, archivePage, cleanupDay, CLEAR_ROWS, CLEAR_PDFS, CLEANUP_WRITE_BUDGET, CLEANUP_CHUNK_WRITES } from '../src/archive.js';
 export const MAX_LABELS = 100;
 const DEFAULT_PRINTER={widthMm:76.2,heightMm:50.8,name:'ZDesigner ZD220-203dpi ZPL',confirmed:true};
@@ -210,7 +211,8 @@ async function batchManifest(db,id,env){
  if(!row)throw fail('Batch not found.',404);
  return {id:row.id,remaining:row.remaining,requiresPdfUpload:!row.pdf_ready,...(row.envelope?await unseal(row.envelope,env.SYNC_TOKEN):{})};
 }
-// Cards are only issued for people a tour does not have yet. Lost or extra cards are printed by adding a new tour.
+// Cards are only issued for people a tour does not have yet, or whose cards were all voided (see VOIDED_SQL).
+// Lost or extra cards are printed by adding a new tour.
 async function issueLabels(db,body,env,stamp){
  if(!keyValid(body.requestKey))throw fail('A valid request key is required.');
  const prior=await first(db,'SELECT id FROM batches WHERE request_key=?',body.requestKey);if(prior)return json({...await batchManifest(db,prior.id,env),existing:true});
@@ -218,25 +220,27 @@ async function issueLabels(db,body,env,stamp){
  const selected=body.tourIds;
  if(!Array.isArray(selected)||!selected.length||selected.length>500||selected.some(id=>typeof id!=='string'||id.length>100))throw fail('Select valid tours.');
  const ids=[...new Set(selected)];
- const rows=await all(db,`SELECT t.id AS tour_key,${tourIdSql('t.')} AS tour_id,t.office,t.arrival,t.departure,t.pax,t.active,(SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS issued FROM tours t WHERE t.id IN(SELECT value FROM json_each(?)) ORDER BY t.arrival,tour_id`,JSON.stringify(ids));
+ const rows=await all(db,`SELECT t.id AS tour_key,${tourIdSql('t.')} AS tour_id,t.office,t.arrival,t.departure,t.pax,t.active,${ISSUED_SQL} AS issued,(SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS people FROM tours t WHERE t.id IN(SELECT value FROM json_each(?)) ORDER BY t.arrival,tour_id`,JSON.stringify(ids));
  if(rows.length!==ids.length)throw fail('Tour not found.',404);
+ const voided=new Map();for(const v of await all(db,VOIDED_SQL,JSON.stringify(ids)))voided.set(v.tour_key,[...(voided.get(v.tour_key)||[]),v]);
  const cards=[];let remaining=0;
  for(const r of rows){
   if(!r.active)throw fail('This source tour is no longer active.');
   remaining+=Math.max(0,r.pax-r.issued);
-  for(let n=r.issued+1;n<=r.pax&&cards.length<MAX_LABELS;n++)cards.push({...r,id:crypto.randomUUID(),person_id:crypto.randomUUID(),person_no:n,token:randomToken(),printed_at:stamp});
+  for(const v of voided.get(r.tour_key)||[])if(cards.length<MAX_LABELS)cards.push({...r,...v,reissue:true,id:crypto.randomUUID(),token:randomToken(),printed_at:stamp});
+  for(let n=r.people+1;n<=r.pax&&cards.length<MAX_LABELS;n++)cards.push({...r,id:crypto.randomUUID(),person_id:crypto.randomUUID(),person_no:n,token:randomToken(),printed_at:stamp});
  }
  if(!cards.length)throw fail('All selected people already have cards. Print them again from Print log, or add a tour for new cards.');
  // Card numbers continue after the highest already printed for the tour number in overlapping stays (see src/sticker.js).
  // Trigger validate_sticker_no refuses the whole job if another computer printed the same number meanwhile.
- const stays=[...new Map(cards.map(c=>[c.tour_key,{id:c.tour_key,tour:stickerTour(c.tour_id)}])).values()];
- assignStickers(cards,new Map((await all(db,STICKER_BASE_SQL,JSON.stringify(stays))).map(r=>[r.id,r.base])));
+ const stays=[...new Map(cards.filter(c=>!c.reissue).map(c=>[c.tour_key,{id:c.tour_key,tour:stickerTour(c.tour_id)}])).values()];
+ if(stays.length)assignStickers(cards,new Map((await all(db,STICKER_BASE_SQL,JSON.stringify(stays))).map(r=>[r.id,r.base])));
  remaining=Math.max(0,remaining-cards.length);
  const plan=await Promise.all(cards.map(async c=>({...c,token_hash:await hash(c.token)})));
- const id=crypto.randomUUID(),payload=JSON.stringify(plan.map(({token,...c})=>c));
+ const id=crypto.randomUUID(),payload=JSON.stringify(plan.map(({token,...c})=>c)),newPeople=JSON.stringify(plan.filter(c=>!c.reissue).map(({token,...c})=>c));
  const envelope=await seal({cards,printer,count:cards.length},env.SYNC_TOKEN);
  const statements=[stmt(db,"INSERT INTO batches(id,created_at,kind,request_key,envelope,remaining) VALUES(?,?,'initial',?,?,?)",id,stamp,body.requestKey,envelope,remaining),
-  stmt(db,`INSERT INTO people(id,tour_id,person_no,sticker_no,sticker_tour) SELECT json_extract(value,'$.person_id'),json_extract(value,'$.tour_key'),json_extract(value,'$.person_no'),json_extract(value,'$.sticker_no'),json_extract(value,'$.sticker_tour') FROM json_each(?)`,payload),
+  stmt(db,`INSERT INTO people(id,tour_id,person_no,sticker_no,sticker_tour) SELECT json_extract(value,'$.person_id'),json_extract(value,'$.tour_key'),json_extract(value,'$.person_no'),json_extract(value,'$.sticker_no'),json_extract(value,'$.sticker_tour') FROM json_each(?)`,newPeople),
   stmt(db,`INSERT INTO cards(id,person_id,batch_id,token_hash,created_at) SELECT json_extract(value,'$.id'),json_extract(value,'$.person_id'),?,json_extract(value,'$.token_hash'),? FROM json_each(?)`,id,stamp,payload)];
  try{await db.batch(statements);}catch(error){const existing=await first(db,'SELECT id FROM batches WHERE request_key=?',body.requestKey);if(existing)return json({...await batchManifest(db,existing.id,env),existing:true});throw error;}
  return json({id,count:cards.length,remaining,cards,printer,requiresPdfUpload:true},201);

@@ -1,4 +1,4 @@
-import { listOrder, tourStatus, safariStatus } from './tour-list.js';
+import { listOrder, tourStatus, safariStatus, ISSUED_SQL } from './tour-list.js';
 import { GREEN_REASONS, GATES } from './scan-query.js';
 import { tourIdSql } from './rules.js';
 const TOUR_ID = tourIdSql('t.');
@@ -10,7 +10,7 @@ export function tourList({ arrival = '', q = '', sort = '', status = '' } = {}) 
   if (q) { where.push(`(instr(lower(${TOUR_ID}),?)>0 OR instr(lower(t.office),?)>0 OR instr(lower(t.its),?)>0)`); params.push(q,q,q); }
   return { sql: `SELECT x.*,(SELECT printer_status FROM batches WHERE id=x.batch_id) AS batch_status FROM
     (SELECT t.id,${TOUR_ID} AS tour_id,t.its,t.office,t.arrival,t.departure,t.pax,t.source,t.source_key,t.created_at,t.active,
-      (SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS issued,
+      ${ISSUED_SQL} AS issued,
       (SELECT b.id FROM people p CROSS JOIN cards c ON c.person_id=p.id JOIN batches b ON b.id=c.batch_id
         WHERE p.tour_id=t.id ORDER BY b.created_at DESC,b.rowid DESC LIMIT 1) AS batch_id
       FROM tours t WHERE ${where.join(' AND ')} ORDER BY ${listOrder(sort,'t.',TOUR_ID)} LIMIT 1000) x

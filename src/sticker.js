@@ -77,6 +77,8 @@ export const STICKER_BASE_SQL = `SELECT json_extract(j.value,'$.id') AS id,
 export function assignStickers(cards, bases) {
   const given = [];
   for (const card of cards) {
+    // A voided guest's new card keeps the number already printed for them.
+    if (card.reissue) continue;
     const tour = stickerTour(card.tour_id);
     if (!tour) { card.sticker_no = null; card.sticker_tour = null; continue; }
     const overlapping = given.filter(g => g.tour === tour && g.arrival <= card.departure && g.departure >= card.arrival);

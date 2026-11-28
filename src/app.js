@@ -7,6 +7,7 @@ import { openDatabase, transaction } from './db.js';
 import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, TIME_ZONE, START_DATE } from './rules.js';
 import { makeLabels } from './labels.js';
 import { tourList, safariList, scanLogQuery, gateCountQuery, gateCounts, BATCH_LIST_SQL } from './list-queries.js';
+import { ISSUED_SQL, VOIDED_SQL } from './tour-list.js';
 import { SUMMARY_SQL, GATE_SUMMARY_SQL, summaryWithGates, tourReportQuery } from './summary.js';
 import { SCAN_SQL, FIRST_ADMISSION_SQL, REPEAT_REASONS, GREEN_REASONS, SCAN_REASONS as reasons, offlineTime, scanGate, scanEntry, tourParam } from './scan-query.js';
 import { STICKER_BASE_SQL, TYPED_SQL, assignStickers, typedCard, typedParams, stickerTour, looseTyped, currentTyped } from './sticker.js';
@@ -114,7 +115,8 @@ export function createApp(options = {}) {
     });
     res.status(201).json({ id, count: ids.length });
   });
-  // Cards are only issued for people a tour does not have yet. Lost or extra cards are printed by adding a new tour.
+  // Cards are only issued for people a tour does not have yet, or whose cards were all voided (see VOIDED_SQL).
+  // Lost or extra cards are printed by adding a new tour.
   app.post('/api/labels', auth, async (req, res) => {
     if (typeof req.body.requestKey !== 'string' || !/^[\w-]{16,100}$/.test(req.body.requestKey)) throw fail('A valid request key is required.');
     const prior = db.prepare('SELECT id FROM batches WHERE request_key=?').get(req.body.requestKey);
@@ -130,12 +132,13 @@ export function createApp(options = {}) {
       tour.tour_id ??= tour.shared_tour_id;
       if (!tour.active) throw fail('This source tour is no longer active.');
       const count = db.prepare('SELECT COUNT(*) AS n FROM people WHERE tour_id=?').get(id).n;
+      for (const v of db.prepare(VOIDED_SQL).all(JSON.stringify([id]))) if (cards.length < 500) cards.push({ ...tour, ...v, reissue: true, id: uid(), token: token(), printed_at: stamp });
       for (let n = count + 1; n <= tour.pax && cards.length < 500; n++) cards.push({ ...tour, id: uid(), tour_key: id, person_id: uid(), person_no: n, token: token(), printed_at: stamp });
     }
     if (!cards.length) throw fail('All selected people already have cards. Print them again from Print log, or add a tour for new cards.');
     // Card numbers continue after the highest already printed for the tour number in overlapping stays (see sticker.js).
-    const stays = [...new Map(cards.map(c => [c.tour_key, { id: c.tour_key, tour: stickerTour(c.tour_id) }])).values()];
-    assignStickers(cards, new Map(db.prepare(STICKER_BASE_SQL).all(JSON.stringify(stays)).map(r => [r.id, r.base])));
+    const stays = [...new Map(cards.filter(c => !c.reissue).map(c => [c.tour_key, { id: c.tour_key, tour: stickerTour(c.tour_id) }])).values()];
+    if (stays.length) assignStickers(cards, new Map(db.prepare(STICKER_BASE_SQL).all(JSON.stringify(stays)).map(r => [r.id, r.base])));
     const pdf = await (options.renderLabels || makeLabels)(cards, settings);
     const result = transaction(db, () => {
       const retry = db.prepare('SELECT id FROM batches WHERE request_key=?').get(req.body.requestKey); if (retry) return { id: retry.id, existing: true };
@@ -143,10 +146,10 @@ export function createApp(options = {}) {
       for (const c of cards) {
         const latest = db.prepare('SELECT pax FROM tours WHERE id=?').get(c.tour_key);
         if (!latest || c.person_no > latest.pax) throw fail('Tour changed while preparing labels. Refresh and try again.', 409);
-        db.prepare('INSERT INTO people(id,tour_id,person_no,sticker_no,sticker_tour) VALUES(?,?,?,?,?)').run(c.person_id, c.tour_key, c.person_no, c.sticker_no, c.sticker_tour);
+        if (!c.reissue) db.prepare('INSERT INTO people(id,tour_id,person_no,sticker_no,sticker_tour) VALUES(?,?,?,?,?)').run(c.person_id, c.tour_key, c.person_no, c.sticker_no, c.sticker_tour);
         db.prepare('INSERT INTO cards(id,person_id,batch_id,token_hash,created_at) VALUES(?,?,?,?,?)').run(c.id, c.person_id, batchId, hash(c.token), stamp);
       }
-      const remaining = ids.reduce((sum,id)=>sum+Math.max(0,db.prepare('SELECT pax FROM tours WHERE id=?').get(id).pax-db.prepare('SELECT COUNT(*) AS n FROM people WHERE tour_id=?').get(id).n),0);
+      const remaining = ids.reduce((sum,id)=>sum+Math.max(0,db.prepare(`SELECT t.pax-${ISSUED_SQL} AS n FROM tours t WHERE t.id=?`).get(id).n),0);
       return { id: batchId, count: cards.length, remaining };
     });
     res.status(201).json(result);

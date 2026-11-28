@@ -522,6 +522,41 @@ test('Cloudflare: cards are numbered when printed and a typed number is checked 
  }finally{await f.close();}
 });
 
+test('Cloudflare: a tour whose cards were voided shows for printing again; new cards keep the numbers and meals',async()=>{
+ const f=await fixture();try{
+ const t=await f.tour(3),first=await f.issue(t.id);
+ f.setTime('2026-10-21T10:00:00Z');
+ assert.equal((await f.scan(first.cards[0].token)).data.reason,'admitted');
+ const listed=async()=>(await f.call('/tours?status=unprinted')).data;
+ assert.equal((await listed()).length,0);
+ // Voiding is done in the database: every card of the tour is revoked.
+ await f.db.prepare("UPDATE cards SET revoked_at=? WHERE revoked_at IS NULL AND person_id IN (SELECT id FROM people WHERE tour_id=?)").bind('2026-10-21T10:01:00Z',t.id).run();
+ assert.equal((await f.scan(first.cards[1].token)).data.reason,'replaced_card');
+ const waiting=await listed();
+ assert.deepEqual(waiting.map(r=>[r.id,r.issued,r.pax]),[[t.id,0,3]]);
+ const before=(await f.call('/scanner/data',undefined,'scanner')).data;
+ const again=await f.issue(t.id);
+ assert.deepEqual(again.cards.map(c=>[c.person_id,c.person_no,c.sticker_no,c.sticker_tour]),first.cards.map(c=>[c.person_id,c.person_no,c.sticker_no,c.sticker_tour]));
+ assert.equal(again.remaining,0);
+ assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM people WHERE tour_id=?').bind(t.id).first()).n,3);
+ // The guest who ate lunch on the old card has had lunch; the others are let in on their new cards; old QRs stay red.
+ assert.equal((await f.scan(again.cards[0].token)).data.reason,'already_scanned');
+ assert.equal((await f.scan(again.cards[1].token)).data.reason,'admitted');
+ assert.equal((await f.scan(first.cards[2].token)).data.reason,'replaced_card');
+ assert.equal((await f.call('/scan',{number:'031',requestKey:randomUUID()},'scanner')).data.reason,'admitted');
+ // A phone's next poll brings the new cards for the same people, which marks the old ones replaced on the phone.
+ const poll=(await f.call(`/scanner/data?cards=${before.cardCursor}&tours=1`,undefined,'scanner')).data;
+ assert.deepEqual(poll.cards.map(c=>c[1]).sort(),first.cards.map(c=>c.person_id).sort());
+ assert.equal((await f.call('/labels',{tourIds:[t.id],requestKey:randomUUID()})).status,400);
+ // A voided tour with room for more guests prints the voided guests' cards and then the new guests'.
+ const u=await f.tour(2,{tour_id:'26/2'}),one=await f.call('/labels',{tourIds:[u.id],requestKey:randomUUID()});
+ await f.db.prepare("UPDATE cards SET revoked_at='x' WHERE id IN (SELECT c.id FROM cards c JOIN people p ON p.id=c.person_id WHERE p.tour_id=? AND p.person_no=1)").bind(u.id).run();
+ await f.db.prepare('UPDATE tours SET pax=3 WHERE id=?').bind(u.id).run();
+ const mixed=await f.issue(u.id);
+ assert.deepEqual(mixed.cards.map(c=>[c.person_no,c.sticker_no]),[[1,1],[3,3]]);
+ assert.equal(mixed.cards[0].person_id,one.data.cards[0].person_id);
+ }finally{await f.close();}
+});
 test('Cloudflare: migration 0008 numbers people printed earlier without touching their stays',async()=>{
  const f=await fixture({},MIGRATIONS.slice(0,7));try{
  await f.db.batch([`INSERT INTO tours(id,tour_id,shared_tour_id,office,arrival,departure,pax,created_at) VALUES('sheet','26/5253',NULL,'A','2026-10-21','2026-10-24',2,'x'),('shared',NULL,'26/5253','A','2026-10-21','2026-10-24',1,'x'),('legacy','2938',NULL,'A','2026-10-21','2026-10-24',1,'x'),('named','MAIMOON TOUR',NULL,'A','2026-10-21','2026-10-24',1,'x'),('short','26/5',NULL,'A','2026-10-21','2026-10-24',1,'x')`,
