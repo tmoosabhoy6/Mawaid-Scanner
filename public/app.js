@@ -15,8 +15,44 @@ async function api(path, body) {
   if (!response.ok) { if (response.status === 401 && path !== '/login' && location.pathname !== '/scanner') login(); throw Object.assign(new Error(result.error || 'Request failed.'), { status: response.status }); }
   return result;
 }
-function notify(message) { $('#notice').textContent = message; $('#notice').classList.add('visible'); clearTimeout(notify.timer); notify.timer = setTimeout(()=>$('#notice').classList.remove('visible'),7000); }
-async function guard(fn) { try { await fn(); } catch (err) { notify(err.message); } }
+// tone 'error' shows the notice in red and keeps it up longer; tap a notice to close it.
+function notify(message, tone = '') { const box=$('#notice'); box.textContent = message; box.className = `visible ${tone}`; box.onclick = () => box.classList.remove('visible'); clearTimeout(notify.timer); notify.timer = setTimeout(()=>box.classList.remove('visible'), tone === 'error' ? 12000 : 7000); }
+async function guard(fn) { try { await fn(); } catch (err) { notify(err.message, 'error'); } }
+// One drawn icon family (24px grid, 1.75 stroke), so no Unicode glyph stands in for an icon.
+const ICONS={
+  tours:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>',
+  generate:'<path d="M12 5v14M5 12h14"/>',
+  prints:'<path d="M7 9V4h10v5"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v6H7z"/>',
+  logs:'<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M4 12h16"/>',
+  summary:'<path d="M4 20h16M7 16v-5M12 16V7M17 16v-8"/>',
+  settings:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  qr:'<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2M20 14v6h-6M17 17v3"/>',
+  camera:'<path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h1.8l1.7-2h6l1.7 2h1.8A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><circle cx="12" cy="12.5" r="3.5"/>',
+  prev:'<path d="m15 18-6-6 6-6"/>',next:'<path d="m9 18 6-6-6-6"/>',
+  check:'<path d="m5 12.5 4.5 4.5L19 7"/>',
+  alert:'<path d="M10.3 4.2 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17h.01"/>',
+  out:'<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 8l-4 4 4 4M6 12h10"/>',
+  print:'<path d="M7 9V4h10v5M7 17H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-2"/><path d="M7 14h10v6H7z"/>',
+};
+const icon=name=>`<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+// Calendar days as YYYY-MM-DD, worked out at noon UTC so no time zone can move them.
+const addDays=(iso,n)=>{const d=new Date(`${iso}T12:00:00Z`);d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10);};
+const dayFormat=(iso,options)=>new Intl.DateTimeFormat('en-GB',{...options,timeZone:'UTC'}).format(new Date(`${iso}T12:00:00Z`));
+// 28 Nov, with the year only when it is not this year.
+const shortDate=iso=>/^\d{4}-\d{2}-\d{2}$/.test(iso||'')?dayFormat(iso,{day:'numeric',month:'short',...(iso.slice(0,4)!==today().slice(0,4)?{year:'numeric'}:{})}):'—';
+const dayName=iso=>iso===today()?'Today':iso===addDays(today(),-1)?'Yesterday':iso===addDays(today(),1)?'Tomorrow':dayFormat(iso,{weekday:'short',day:'numeric',month:'short'});
+// Previous day / Today / next day buttons for a filter's date field. They sit outside the filter form and change its date
+// as if it had been picked, so the list reloads straight away.
+const dayStepper=()=>`<div class="day-step" role="group" aria-label="Change day"><button type="button" class="step" data-step="-1" aria-label="Previous day">${icon('prev')}</button><button type="button" class="step today-step" data-step="0"></button><button type="button" class="step" data-step="1" aria-label="Next day">${icon('next')}</button></div>`;
+function wireStepper(input){
+  const group=$('.day-step'),label=$('.today-step',group);
+  const show=()=>{label.textContent=input.value?dayName(input.value):'All dates';label.disabled=input.value===today();};
+  for(const b of $$('.step',group))b.onclick=()=>{const step=Number(b.dataset.step);input.value=step===0?today():addDays(input.value||today(),step);if(input.max&&input.value>input.max)input.value=input.max;input.dispatchEvent(new Event('change',{bubbles:true}));show();};
+  input.addEventListener('change',show);input.addEventListener('input',show);input.form?.addEventListener('reset',()=>setTimeout(show,0));show();
+  return show;
+}
+// A timer that belongs to the page on screen (such as the Daily summary's minute refresh); leaving the page stops it.
+let viewTimer=null;
 async function busy(button, fn) { if (button.disabled) return; button.disabled = true; try { await fn(); } finally { button.disabled = false; } }
 // Filters apply as they change, with no Apply button: dates and choices at once, typed text after a short pause.
 function liveFilters(form, load) {
@@ -29,19 +65,21 @@ function liveFilters(form, load) {
 const LOGO = '/brand/faiz-e-husaini-logo-white.webp';
 const brand = `<div class="brand"><img src="${LOGO}" alt="Faiz-e-Husaini Society (Iraq)" width="132" height="141"><strong>Mawaid</strong><span>Faiz-e-Husaini · Karbala</span></div>`;
 const ornament = `<svg class="ornament" viewBox="0 0 200 18" aria-hidden="true"><path d="M0 9h82M118 9h82" stroke="currentColor" stroke-width="1" opacity=".55"/><g fill="none" stroke="currentColor" stroke-width="1.3"><rect x="94" y="3" width="12" height="12"/><rect x="94" y="3" width="12" height="12" transform="rotate(45 100 9)"/></g></svg>`;
-async function stopScanner() { clearInterval(scannerTimer); scannerTimer = null; clearTimeout(retryTimer); if(scannerVisibility){document.removeEventListener('visibilitychange',scannerVisibility);window.removeEventListener('online',scannerVisibility);}scannerVisibility=null; if (camera) { try { await camera.stop(); } catch {} camera = null; } }
+async function stopScanner() { clearInterval(scannerTimer); scannerTimer = null; clearTimeout(retryTimer); if(scannerVisibility){document.removeEventListener('visibilitychange',scannerVisibility);window.removeEventListener('online',scannerVisibility);}scannerVisibility=null; if (camera) { try { await camera.stop(); } catch {} camera = null; } keepAwake(false); }
 function login() {
   // Only the administrator signs in; the scanner at /scanner opens without a password.
   stopScanner(); role = null;
   $('#app').innerHTML = `<div class="login">${brand}<section class="panel"><h1>Mawaid printing system</h1><p>Sign in as Administrator to manage tours and print meal cards.</p><form id="loginForm"><label>Administrator password<input name="password" type="password" autocomplete="current-password" required autofocus></label><div class="error" id="loginError" role="alert"></div><button class="primary">Sign in</button></form><small>Cards are checked against each stay’s dates, in Karbala time.</small></section></div>`;
   $('#loginForm').onsubmit = async event => { event.preventDefault(); const f = new FormData(event.target); await busy($('button',event.target),async()=>{try { const data = await api('/login',Object.fromEntries(f)); role=data.role; await route(); } catch(err) { $('#loginError').textContent=err.message; } }); };
 }
-const navs = [['tours','▦','Tours'],['generate','＋','Add tour'],['prints','▤','Print log'],['logs','⌁','Scan log'],['summary','◫','Daily summary'],['settings','⚙','Settings']];
+const navs = [['tours','Tours'],['generate','Add tour'],['prints','Print log'],['logs','Scan log'],['summary','Daily summary'],['settings','Settings']];
 async function shell(view) {
-  await stopScanner(); currentView=view;
+  await stopScanner(); currentView=view; clearInterval(viewTimer); viewTimer=null;
   if($('#peopleDialog').open)$('#peopleDialog').close();
-  $('#app').innerHTML=`<div class="shell"><aside class="sidebar">${brand}${ornament}<nav class="nav" aria-label="Main">${navs.map(([key,icon,label])=>`<a href="#${key}" class="${key===view?'active':''}" ${key===view?'aria-current="page"':''}><span class="icon" aria-hidden="true">${icon}</span>${label}</a>`).join('')}</nav><div class="foot"><a class="scanner-link" href="/scanner" target="_blank" rel="noopener">Open meal scanner</a><small>Three meals. One card.</small></div></aside><div><header class="topbar"><span class="title">Mawaid printing system</span><span class="when"><span><b>${e(longToday())}</b> · Karbala</span><button id="topLogout">Sign out</button></span></header><main id="main"></main></div></div>`;
+  $('#app').innerHTML=`<div class="shell"><aside class="sidebar">${brand}${ornament}<nav class="nav" aria-label="Main">${navs.map(([key,label])=>`<a href="#${key}" class="${key===view?'active':''}" ${key===view?'aria-current="page"':''}><span class="icon">${icon(key)}</span>${label}</a>`).join('')}</nav><div class="foot"><a class="scanner-link" href="/scanner" target="_blank" rel="noopener">${icon('qr')}Open meal scanner</a><small>Three meals. One card.</small></div></aside><div><header class="topbar"><span class="title">Mawaid printing system</span><span class="when"><span class="meal-now" id="mealNow" hidden></span><span><b>${e(longToday())}</b> · Karbala</span><button id="topLogout">${icon('out')}Sign out</button></span></header><main id="main"></main></div></div>`;
   $('#topLogout').onclick=logout;
+  // The meal being served now, so the office can see at a glance what the gates are scanning.
+  api('/service').then(s=>{const m=(s.meals||[]).find(x=>x.id===s.meal),box=$('#mealNow');if(!m||!box)return;box.innerHTML=`<i aria-hidden="true"></i>${e(m.label)} now <small>${e(m.hours)}</small>`;box.hidden=false;}).catch(()=>{});
 }
 async function logout(){ await guard(async()=>{await api('/logout',{});login();}); }
 const heading=(title,desc,action='')=>`<div class="heading"><div><h1>${title}</h1><p>${desc}</p></div>${action}</div>`;
@@ -52,33 +90,54 @@ async function route(){
   await guard(async()=>{await ({tours:toursView,generate:generateView,prints:printsView,logs:logsView,summary:summaryView,settings:settingsView}[view]||toursView)();});
 }
 window.addEventListener('hashchange',route);
+// The saved PDF of a tour's or Safari card's last print job, or where to finish it.
 function printLogCell(t){
-  if(!t.batch_id)return '<span class="chip">Not printed</span>';
-  if(t.batch_status==='pdf_cleared')return '<span class="chip">PDF cleared</span>';
+  if(!t.batch_id)return '';
+  if(t.batch_status==='pdf_cleared')return '<span class="muted">PDF cleared</span>';
   if(t.batch_status==='awaiting_pdf')return '<a href="#prints">Finish in Print log</a>';
   return `<a href="/api/batches/${e(t.batch_id)}/pdf" target="_blank" rel="noopener">View PDF</a>`;
 }
+// After Add tour, the Tours page opens on the new tour's arrival day so it is on screen ready to print.
+let nextToursArrival=null;
 async function toursView(){
-  $('#main').innerHTML=heading('Tours','Find an arrival date, select your tours, and print their meal cards.',`<button class="primary" id="newTour">＋ Add tour</button>`)+`<section class="panel"><form class="filters" id="tourFilters"><label>Arrival date<input type="date" name="arrival" value="${today()}"></label><label>Tour ID, ITS or office<input name="q" placeholder="Search tours…"></label><label>Show<select name="status"><option value="">All tours</option><option value="unprinted">Not printed</option><option value="printed">Printed</option></select></label><label>Sort by<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="tour">Tour ID</option></select></label><button type="reset">Reset</button></form></section><section class="panel"><div class="tablebar"><span id="tourCount" class="count">Loading…</span><button class="primary" id="printSelected" disabled>Print selected</button></div><div class="tablewrap" id="tourTable"></div></section>`;
+  $('#main').innerHTML=heading('Tours','Find an arrival date, select your tours, and print their meal cards.',`<div class="heading-actions">${dayStepper()}<button class="primary" id="newTour">${icon('generate')}Add tour</button></div>`)+`<section class="panel"><form class="filters" id="tourFilters"><label class="narrow">Arrival date<input type="date" name="arrival" value="${today()}"></label><label class="wide">Tour ID, ITS or office<input name="q" type="search" placeholder="Search every date…"></label><label class="narrow">Show<select name="status"><option value="">All tours</option><option value="unprinted">Not printed</option><option value="printed">Printed</option></select></label><label class="narrow">Sort by<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="tour">Tour ID</option></select></label><button type="reset">Reset</button></form></section><section class="panel"><div class="tablebar"><div><span id="tourCount" class="count">Loading…</span><span id="tourNeed" class="need"></span></div><button class="primary" id="printSelected" disabled>${icon('print')}<span>Print selected</span></button></div><div class="tablewrap" id="tourTable"></div></section>`;
   $('#newTour').onclick=()=>location.hash='generate';
+  const arrivalInput=$('#tourFilters [name=arrival]');
+  if(nextToursArrival){arrivalInput.value=nextToursArrival;nextToursArrival=null;}
+  const showDay=wireStepper(arrivalInput);
   // Only the latest load draws the list, so a slow earlier response cannot replace a newer filter's rows.
   let safaris=[],tours=[],loads=0;
+  const stay=r=>`<td class="stay" title="${e(r.arrival||'')} to ${e(r.departure||'')}">${r.arrival||r.departure?`${e(shortDate(r.arrival))}<span aria-hidden="true"> → </span><span class="sr"> to </span>${e(shortDate(r.departure))}`:'—'}</td>`;
   // Rows already printed are tinted light red: a tour once every person has a card, a Safari card once a sticker job holds it.
-  const tourRow=t=>`<tr class="${t.issued>=t.pax?'printed-row':''}"><td><input class="tour-check" type="checkbox" value="${e(t.id)}" aria-label="Select tour ${e(t.tour_id||t.office)}" ${t.issued>=t.pax?'disabled':''}></td><td><strong>${e(t.tour_id||'—')}</strong></td><td>${e(t.its||'—')}</td><td>${e(t.office)}</td><td>${e(t.arrival)}</td><td>${e(t.departure)}</td><td>${e(t.pax)} <small>· ${e(t.issued)} issued</small></td><td>${printLogCell(t)}</td><td></td></tr>`;
+  const cardsCell=t=>t.issued>=t.pax?`<span class="chip printed-chip">${icon('check')}Printed</span>`:t.issued>0?`<span class="chip part-chip">${number(t.issued)} of ${number(t.pax)} printed</span>`:'<span class="chip">Not printed</span>';
+  const tourRow=t=>{const done=t.issued>=t.pax,left=Math.max(0,t.pax-t.issued);return `<tr class="${done?'printed-row':''}"><td><input class="tour-check" type="checkbox" value="${e(t.id)}" data-left="${left}" aria-label="Select tour ${e(t.tour_id||t.office)}" ${done?'disabled':''}></td><td><strong>${e(t.tour_id||'—')}</strong></td><td>${e(t.its||'—')}</td><td class="office">${e(t.office)}</td>${stay(t)}<td class="num">${number(t.pax)}</td><td>${cardsCell(t)}</td><td class="row-actions">${printLogCell(t)}${done?'':`<button class="small print-tour" data-tour="${e(t.id)}">Print ${number(left)} card${left===1?'':'s'}</button>`}</td></tr>`;};
   // A Safari card always prints as its QR-free sticker and can be printed again at any time.
-  const safariRow=s=>`<tr class="${s.batch_id?'printed-row':''}"><td><input class="safari-check" type="checkbox" value="${e(s.id)}" aria-label="Select Safari ${e(s.office||s.tour_id||'card')}"></td><td>${s.tour_id?`<strong>${e(s.tour_id)}</strong> `:''}<span class="chip safari-chip">Safari</span></td><td>${e(s.its||'—')}</td><td>${e(s.office||'—')}</td><td>${e(s.arrival||'—')}</td><td>${e(s.departure||'—')}</td><td>${e(s.pax??'—')}</td><td>${printLogCell(s)}</td><td><button class="print-safari" data-safari="${e(s.id)}">Print sticker</button></td></tr>`;
+  const safariRow=s=>`<tr class="${s.batch_id?'printed-row':''}"><td><input class="safari-check" type="checkbox" value="${e(s.id)}" aria-label="Select Safari ${e(s.office||s.tour_id||'card')}"></td><td>${s.tour_id?`<strong>${e(s.tour_id)}</strong> `:''}<span class="chip safari-chip">Safari</span></td><td>${e(s.its||'—')}</td><td class="office">${e(s.office||'—')}</td>${stay(s)}<td class="num">${s.pax==null?'—':number(s.pax)}</td><td>${s.batch_id?`<span class="chip printed-chip">${icon('check')}Printed</span>`:'<span class="chip">Not printed</span>'}</td><td class="row-actions">${printLogCell(s)}<button class="small print-safari" data-safari="${e(s.id)}">Print sticker</button></td></tr>`;
   const load=async()=>{const params=new URLSearchParams(new FormData($('#tourFilters'))),n=++loads;
     // A search looks across every arrival date: a tour can arrive a day earlier or later than listed.
-    const searching=!!params.get('q').trim();if(searching)params.delete('arrival');$('#tourFilters [name=arrival]').closest('label').classList.toggle('ignored',searching);const [listed,found]=await Promise.all([api(`/tours?${params}`),api(`/safaris?${params}`)]);if(n!==loads)return;safaris=found;tours=listed;
+    const searching=!!params.get('q').trim();if(searching)params.delete('arrival');arrivalInput.closest('label').classList.toggle('ignored',searching);$('.day-step').classList.toggle('ignored',searching);showDay();const [listed,found]=await Promise.all([api(`/tours?${params}`),api(`/safaris?${params}`)]);if(n!==loads)return;safaris=found;tours=listed;
     // Stable sort in the chosen order: Safari cards follow the tours that tie with them; undated or unnumbered cards come last.
     const sort=params.get('sort'),key=sort==='tour'?'tour_id':'arrival',flip=sort==='oldest'||sort==='tour'?1:-1;
     const rows=[...tours,...safaris.map(s=>({...s,safari:true}))].sort((a,b)=>!a[key]-!b[key]||flip*String(a[key]||'').localeCompare(String(b[key]||''),'en',{numeric:true}));
     $('#tourCount').textContent=`${number(tours.length)} tour${tours.length===1?'':'s'}${safaris.length?` · ${number(safaris.length)} Safari`:''}${searching?' · all dates':''}`;
-    $('#tourTable').innerHTML=rows.length?`<table><thead><tr><th><input type="checkbox" id="allTours" aria-label="Select all unprinted tours"></th><th>Tour ID</th><th>ITS</th><th>Office</th><th>Arrival</th><th>Departure</th><th>PAX</th><th>Print log</th><th>Actions</th></tr></thead><tbody>${rows.map(r=>r.safari?safariRow(r):tourRow(r)).join('')}</tbody></table>`:params.get('arrival')||params.get('q')||params.get('status')?`<div class="empty"><h2>No tours match</h2><p>Change the filters, or clear the arrival date to see every tour.</p></div>`:`<div class="empty"><h2>No tours to show</h2><p>Add a tour, or connect your Google Sheet in Settings.</p></div>`;
-    const update=()=>{$('#printSelected').disabled=!$$('.tour-check:checked, .safari-check:checked').length;};
+    // How much printing is left in this list, so the office can see when a day is done.
+    const waiting=tours.filter(t=>t.issued<t.pax),cardsLeft=waiting.reduce((s,t)=>s+t.pax-t.issued,0);
+    $('#tourNeed').textContent=tours.length?waiting.length?`${number(waiting.length)} still need${waiting.length===1?'s':''} ${number(cardsLeft)} card${cardsLeft===1?'':'s'}`:'Every card printed':'';
+    $('#tourNeed').classList.toggle('done',!!tours.length&&!waiting.length);
+    $('#tourTable').innerHTML=rows.length?`<table class="tours"><thead><tr><th><input type="checkbox" id="allTours" aria-label="Select all unprinted tours" title="Select every tour that still needs cards"></th><th>Tour ID</th><th>ITS</th><th>Office</th><th>Stay</th><th class="num">PAX</th><th>Cards</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows.map(r=>r.safari?safariRow(r):tourRow(r)).join('')}</tbody></table>`:params.get('arrival')||params.get('q')||params.get('status')?`<div class="empty"><h2>No tours match</h2><p>${params.get('arrival')&&!searching?`No tours arrive on ${e(dayFormat(params.get('arrival'),{weekday:'long',day:'numeric',month:'long'}))}. Try the next day, or clear the arrival date to see every tour.`:'Change the filters, or clear the arrival date to see every tour.'}</p></div>`:`<div class="empty"><h2>No tours to show</h2><p>Add a tour, or connect your Google Sheet in Settings.</p></div>`;
+    // The print button says how many tours and cards the selection holds.
+    const update=()=>{const picked=$$('.tour-check:checked'),stickers=$$('.safari-check:checked').length,cards=picked.reduce((s,c)=>s+Number(c.dataset.left||0),0),parts=[picked.length?`${number(cards)} card${cards===1?'':'s'}`:'',stickers?`${number(stickers)} sticker${stickers===1?'':'s'}`:''].filter(Boolean);
+      $('#printSelected').disabled=!parts.length;$('#printSelected span').textContent=parts.length?`Print ${parts.join(' + ')}`:'Print selected';
+      for(const c of $$('.tour-check, .safari-check'))c.closest('tr').classList.toggle('picked',c.checked);
+      const all=$('#allTours'),open=$$('.tour-check:not(:disabled)');if(all){all.checked=!!open.length&&open.every(c=>c.checked);all.indeterminate=!all.checked&&open.some(c=>c.checked);}};
     if($('#allTours'))$('#allTours').onchange=event=>{$$('.tour-check:not(:disabled)').forEach(c=>c.checked=event.target.checked);update();};
     $$('.tour-check, .safari-check').forEach(c=>c.onchange=update);
-    $$('.print-safari').forEach(b=>b.onclick=()=>guard(()=>busy(b,()=>printSafaris(safaris.filter(s=>s.id===b.dataset.safari)))));update();
+    // A click anywhere on a row (not on its links or buttons) selects it.
+    const body=$('#tourTable tbody');if(body)body.onclick=ev=>{if(ev.target.closest('input,button,a'))return;const box=ev.target.closest('tr')?.querySelector('.tour-check, .safari-check');if(box&&!box.disabled){box.checked=!box.checked;update();}};
+    $$('.print-safari').forEach(b=>b.onclick=()=>guard(()=>busy(b,()=>printSafaris(safaris.filter(s=>s.id===b.dataset.safari)))));
+    // One tour's cards in one click, without selecting it first.
+    $$('.print-tour').forEach(b=>b.onclick=()=>guard(async()=>{await busy(b,()=>createLabels({tourIds:[b.dataset.tour]}));await load();}));
+    update();
   };
   liveFilters($('#tourFilters'),load);
   $('#printSelected').onclick=()=>guard(async()=>{await busy($('#printSelected'),async()=>{
@@ -90,20 +149,23 @@ async function toursView(){
 }
 async function generateView(){
   $('#main').innerHTML=heading('Add tour','Create meal cards for people who are not in the Google Sheet.')+`<section class="panel"><form class="form" id="addTour"><div class="grid"><label>Tour ID<input name="tour_id" maxlength="12" required pattern="\\s*\\d{2}\\s*/\\s*\\d{1,6}\\s*" title="The full tour ID with its year, such as 26/5253" placeholder="e.g. 26/5253" autocomplete="off"></label><label><span>ITS <small>(optional)</small></span><input name="its" maxlength="40" inputmode="numeric" placeholder="ITS number"></label><label>Office name<input name="office" maxlength="160" required placeholder="Tour office"></label><label>Number of people (PAX)<input name="pax" type="number" min="1" max="10000" step="1" required></label><label>Arrival date<input name="arrival" type="date" required></label><label>Departure date<input name="departure" type="date" required></label></div><p class="existing-tour" id="existingTour" role="status" hidden></p><div class="helper">Each person gets one QR card for breakfast, lunch and dinner throughout their stay. Enter the full tour ID with its year, such as 26/5253. Every tour added here gets its own new cards. If the tour ID is already in the app, just enter the PAX and dates: the new cards print under the same tour ID.</div><div class="actions"><button type="submit" name="action" value="save">Submit</button><button type="submit" class="primary" name="action" value="print">Submit &amp; print</button></div></form></section><section class="panel"><h2>Safari</h2><p>Takeaway lunch and dinner. One sticker covers the whole stay and has no QR code. Every field is optional; a blank date or PAX prints as a line to write on.</p><form class="form" id="addSafari"><div class="grid"><label>Office or tour name<input name="office" maxlength="160" placeholder="Tour office"></label><label>Packs (PAX)<input name="pax" type="number" min="1" max="10000" step="1"></label><label>Arrival date<input name="arrival" type="date"></label><label>Departure date<input name="departure" type="date"></label><label>Tour ID<input name="tour_id" maxlength="80"></label><label>ITS<input name="its" maxlength="40" inputmode="numeric"></label></div><div class="helper">Safari cards always print as the Lunch/Dinner sticker without a QR code, here and from the Tours page. Each sticker is headed Izan Card. The office name, tour ID and ITS help you find the card later; they are not printed.</div><div class="actions"><button type="submit" name="action" value="save">Submit</button><button type="submit" class="primary" name="action" value="print">Submit &amp; print</button></div></form></section>`;
-  $('#addSafari').onsubmit=ev=>{ev.preventDefault();const action=ev.submitter.value;const button=ev.submitter;guard(()=>busy(button,async()=>{const safari=await api('/safaris',Object.fromEntries(new FormData(ev.target)));notify('Safari card added.');if(action==='print')await printSafaris([safari]);location.hash='tours';}));};
+  // A departure can never be before the arrival: the date picker starts from the arrival day.
+  for(const f of $$('#addTour, #addSafari')){const a=$('[name=arrival]',f),d=$('[name=departure]',f);a.addEventListener('change',()=>{d.min=a.value;if(d.value&&a.value&&d.value<a.value)d.value='';});}
+  $('#addSafari').onsubmit=ev=>{ev.preventDefault();const action=ev.submitter.value;const button=ev.submitter;guard(()=>busy(button,async()=>{const safari=await api('/safaris',Object.fromEntries(new FormData(ev.target)));notify('Safari card added.');if(action==='print')await printSafaris([safari]);nextToursArrival=safari.arrival||null;location.hash='tours';}));};
   // Every tour added here is a new tour with its own new cards. A tour ID already in the app needs only PAX and dates:
   // its office is filled in, and the new cards print under the same tour ID.
   const form=$('#addTour'),idInput=$('[name=tour_id]',form),office=$('[name=office]',form);let lookups=0,filled='';
   const findTour=async()=>{
     const id=idInput.value.replace(/\s+/g,''),n=++lookups,match=/^\d{2}\/\d{1,6}$/.test(id)?(await api(`/tours?${new URLSearchParams({q:id})}`).catch(()=>[])).find(t=>t.tour_id===id):null;
-    if(n!==lookups)return;
+    // The page may have changed while the lookup ran (Submit pressed straight after typing the ID).
+    if(n!==lookups||!form.isConnected)return;
     // An office filled in for an earlier match is cleared when the ID changes; one typed by hand is kept.
     if(office.value===filled){office.value=match?.office||'';filled=office.value;}
     office.required=!match;$('#existingTour').hidden=!match;
     $('#existingTour').textContent=match?`Tour ${id} is already in the app (${match.office}, ${match.arrival} to ${match.departure}). Enter the PAX and dates of the guests who need cards; they print under tour ${id}.`:'';
   };
   let timer;idInput.oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>guard(findTour),250);};
-  form.onsubmit=ev=>{ev.preventDefault();const action=ev.submitter.value;const button=ev.submitter;guard(()=>busy(button,async()=>{const result=await api('/tours',Object.fromEntries(new FormData(ev.target)));notify(result.shared?`Cards added under tour ${result.tour_id}.`:'Tour added.');if(action==='print')await createLabels({tourIds:[result.id]});location.hash='tours';}));};
+  form.onsubmit=ev=>{ev.preventDefault();const action=ev.submitter.value;const button=ev.submitter;guard(()=>busy(button,async()=>{const result=await api('/tours',Object.fromEntries(new FormData(ev.target)));notify(result.shared?`Cards added under tour ${result.tour_id}.`:'Tour added.');if(action==='print')await createLabels({tourIds:[result.id]});nextToursArrival=result.arrival||new FormData(ev.target).get('arrival')||null;location.hash='tours';}));};
 }
 let pendingLabelJob=null;
 async function createLabels(selection){
@@ -176,7 +238,7 @@ async function printBatch(id,jobName='Mawaid meal cards'){
     await api(`/batches/${id}/status`,{status:'sent_to_printer'});notify('Job sent to the Zebra printer. Check the physical labels.');return true;
   } catch(err) {
     await api(`/batches/${id}/status`,{status:'printer_error'}).catch(()=>{});
-    notify(`PDF saved in Print log. ${err.message}`);return false;
+    notify(`PDF saved in Print log. ${err.message}`,'error');return false;
   }
 }
 // Safari stickers have no QR code: this computer draws them, saves the PDF in Print log, then prints it like any label job.
@@ -204,15 +266,18 @@ async function printsView(){
   $$('.retry-print').forEach(b=>b.onclick=()=>guard(()=>busy(b,async()=>{if(b.dataset.pending==='true'){await finishPdf(await api(`/batches/${b.dataset.id}/manifest`));await printsView();}else await printBatch(b.dataset.id);})));
 }
 async function logsView(){
-  $('#main').innerHTML=heading('Scan log','Every admission and declined scan, from every scanner.')+`<section class="panel"><form class="filters" id="logFilters"><label>Date<input type="date" name="date" value="${today()}"></label><label>Tour ID<input name="tour"></label><label>Office<input name="office"></label><label>Result<select name="status"><option value="">All</option><option value="green">Green · admitted</option><option value="red">Red · declined</option></select></label><label class="narrow">Scanner<select name="gate"><option value="">Both</option><option value="men">Men’s</option><option value="women">Women’s</option></select></label><button type="reset">Reset</button></form></section><section class="gate-counts" id="gateCounts" aria-live="polite"></section><section class="panel tablewrap" id="logTable"></section>`;
+  $('#main').innerHTML=heading('Scan log','Every admission and declined scan, from every scanner.',dayStepper())+`<section class="panel"><form class="filters" id="logFilters"><label class="narrow">Date<input type="date" name="date" value="${today()}"></label><label>Tour ID<input name="tour" type="search" placeholder="Every date"></label><label>Office<input name="office" type="search"></label><label class="narrow">Result<select name="status"><option value="">All</option><option value="green">Green · admitted</option><option value="red">Red · declined</option></select></label><label class="narrow">Scanner<select name="gate"><option value="">Both</option><option value="men">Men’s</option><option value="women">Women’s</option></select></label><button type="reset">Reset</button></form></section><section class="gate-counts" id="gateCounts" aria-live="polite"></section><section class="panel tablewrap" id="logTable"></section>`;
   // Only the latest load draws the log; a tour ID search looks across every date.
-  let loads=0;
-  const load=async()=>{const params=new URLSearchParams(new FormData($('#logFilters'))),n=++loads,searching=!!params.get('tour').trim();if(searching)params.delete('date');$('#logFilters [name=date]').closest('label').classList.toggle('ignored',searching);
+  let loads=0;const showDay=wireStepper($('#logFilters [name=date]'));
+  const load=async()=>{const params=new URLSearchParams(new FormData($('#logFilters'))),n=++loads,searching=!!params.get('tour').trim();if(searching)params.delete('date');$('#logFilters [name=date]').closest('label').classList.toggle('ignored',searching);$('.day-step').classList.toggle('ignored',searching);showDay();
+    // One day on screen: the time alone says enough. Across dates, the date is shown too.
+    const oneDay=!!params.get('date'),when=v=>oneDay?new Intl.DateTimeFormat('en-GB',{hour:'numeric',minute:'2-digit',second:'2-digit',hour12:true,timeZone:TIME_ZONE}).format(new Date(v)):dates(v);
+    const reasonText=r=>{const t=r.replaceAll('_',' ');return t[0].toUpperCase()+t.slice(1);};
     // Men's and women's totals are for the chosen date, so they are left out while a tour ID search spans every date.
     const counts=new URLSearchParams({date:params.get('date')||'',tour:params.get('tour')||'',office:params.get('office')||''});
     const [rows,gates]=await Promise.all([api(`/logs?${params}`),searching||!params.get('date')?null:api(`/logs/gates?${counts}`)]);if(n!==loads)return;
     $('#gateCounts').innerHTML=gateCountsHtml(gates);
-    $('#logTable').innerHTML=rows.length?`<table><thead><tr><th>Time · Karbala</th><th>Scanner</th><th>Tour ID</th><th>Office</th><th>Person</th><th>Meal</th><th>Result</th><th>Reason</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${e(dates(r.scanned_at))}</td><td>${r.gate?`<span class="chip gate-chip ${e(r.gate)}">${e(GATE_LABELS[r.gate]||r.gate)}</span>`:'—'}</td><td>${e(r.display_tour||'—')}</td><td>${e(r.office||'—')}</td><td>${e(r.person_no||'—')}</td><td>${e(r.meal||'—')}</td><td><span class="chip ${GREEN_REASONS.includes(r.reason)?'green-chip':'red-chip'}">${GREEN_REASONS.includes(r.reason)?'Green':'Red'}</span>${r.offline?' <span class="chip" title="Checked on a phone without a connection, sent later">Offline</span>':''}${r.typed_code?r.by_tour?` <span class="chip" title="Tour number typed for a card with no number; one guest of the tour was counted">Tour no. ${e(r.typed_code)}</span>`:` <span class="chip" title="Card number typed at the gate instead of scanning the QR">Typed ${e(r.typed_code)}</span>`:''}</td><td>${e(r.reason.replaceAll('_',' '))}</td></tr>`).join('')}</tbody></table><p class="status-note">Showing the latest ${number(1000)} matching scans.</p>`:'<div class="empty"><h2>No scans match</h2><p>Try another date or clear the filters.</p></div>';};
+    $('#logTable').innerHTML=rows.length?`<div class="tablebar"><span class="count">${number(rows.length)} scan${rows.length===1?'':'s'}${oneDay?` on ${e(dayFormat(params.get('date'),{weekday:'long',day:'numeric',month:'long'}))}`:' · all dates'}</span></div><table class="log"><thead><tr><th>Time · Karbala</th><th>Scanner</th><th>Tour ID</th><th>Office</th><th class="num">Person</th><th>Meal</th><th>Result</th><th>Reason</th></tr></thead><tbody>${rows.map(r=>`<tr class="${GREEN_REASONS.includes(r.reason)?'':'declined'}"><td class="time">${e(when(r.scanned_at))}</td><td>${r.gate?`<span class="chip gate-chip ${e(r.gate)}">${e(GATE_LABELS[r.gate]||r.gate)}</span>`:'—'}</td><td><strong>${e(r.display_tour||'—')}</strong></td><td class="office">${e(r.office||'—')}</td><td class="num">${e(r.person_no||'—')}</td><td>${e(mealName(r.meal)||'—')}</td><td><span class="chip ${GREEN_REASONS.includes(r.reason)?'green-chip':'red-chip'}">${GREEN_REASONS.includes(r.reason)?'Green':'Red'}</span>${r.offline?' <span class="chip" title="Checked on a phone without a connection, sent later">Offline</span>':''}${r.typed_code?r.by_tour?` <span class="chip" title="Tour number typed for a card with no number; one guest of the tour was counted">Tour no. ${e(r.typed_code)}</span>`:` <span class="chip" title="Card number typed at the gate instead of scanning the QR">Typed ${e(r.typed_code)}</span>`:''}</td><td class="reason">${e(reasonText(r.reason))}</td></tr>`).join('')}</tbody></table>${rows.length>=1000?`<p class="status-note">Showing the latest ${number(1000)} matching scans. Narrow the filters to see older ones.</p>`:''}`:'<div class="empty"><h2>No scans match</h2><p>Try another date or clear the filters.</p></div>';};
   liveFilters($('#logFilters'),load);await load();
 }
 const GATE_LABELS={men:'Men’s',women:'Women’s'};
@@ -227,8 +292,9 @@ function gateCountsHtml(c){
 // This computer remembers the last view chosen.
 const SUMMARY_VIEW_KEY='mawaidSummaryView',SUMMARY_VIEWS=[['all','All'],['men','Men’s'],['women','Women’s']];
 async function summaryView(){
-  $('#main').innerHTML=heading('Daily scan summary','Successful meal admissions for the selected Karbala date. Duplicate and declined scans are excluded.')+`<section class="panel"><form class="filters" id="summaryFilters"><label>Date<input type="date" name="date" value="${today()}"></label><button>Refresh</button></form></section><nav class="summary-tabs" role="tablist" aria-label="Summary view">${SUMMARY_VIEWS.map(([key,label])=>`<button type="button" role="tab" class="summary-tab ${key}" data-view="${key}">${label}</button>`).join('')}</nav><div id="summaryContent"></div><section class="panel" id="tourReport"></section>`;
+  $('#main').innerHTML=heading('Daily scan summary','Successful meal admissions for the selected Karbala date. Duplicate and declined scans are excluded.',dayStepper())+`<div class="summary-bar"><nav class="summary-tabs" role="tablist" aria-label="Summary view">${SUMMARY_VIEWS.map(([key,label])=>`<button type="button" role="tab" class="summary-tab ${key}" data-view="${key}">${label}</button>`).join('')}</nav><form class="filters summary-date" id="summaryFilters"><label>Date<input type="date" name="date" value="${today()}"></label></form><p class="status-note live-note" id="summaryLive" aria-live="off"></p></div><div id="summaryContent"></div><section class="panel" id="tourReport"></section>`;
   const meals=[['breakfast','Breakfast','Until 12:15 pm'],['lunch','Lunch','12:15 pm–6:30 pm'],['dinner','Dinner','From 6:30 pm']];
+  const dateInput=$('#summaryFilters [name=date]');wireStepper(dateInput);
   const saved=readStored(SUMMARY_VIEW_KEY,'all');let view=SUMMARY_VIEWS.some(([key])=>key===saved)?saved:'all';
   const showView=()=>{for(const tab of $$('.summary-tab')){const on=tab.dataset.view===view;tab.classList.toggle('active',on);tab.setAttribute('aria-selected',String(on));}$('#summaryContent').dataset.view=view;};
   $$('.summary-tab').forEach(tab=>tab.onclick=()=>{if(tab.dataset.view===view)return;view=tab.dataset.view;store(SUMMARY_VIEW_KEY,view);showView();guard(load);});
@@ -244,13 +310,19 @@ async function summaryView(){
     // In All, each card shows its men's / women's split; scans made before the scanner was split have no scanner.
     const split=key=>shown!=='all'?'':`<ul class="gate-meals summary-split"><li class="men">Men’s <b data-split="men-${key}">${number(gates.men[key])}</b></li><li class="women">Women’s <b data-split="women-${key}">${number(gates.women[key])}</b></li>${gates.none[key]?`<li>No scanner <b data-split="none-${key}">${number(gates.none[key])}</b></li>`:''}</ul>`;
     const older=gates.none.scans&&shown!=='all'?`<p class="status-note">${number(gates.none.scans)} meal${gates.none.scans===1?' was':'s were'} scanned on this date before the scanner was split, so ${gates.none.scans===1?'it is':'they are'} counted only under All.</p>`:'';
-    $('#summaryContent').innerHTML=`${scanner?`<h2 class="summary-view-title ${shown}">${scanner}</h2>`:''}<div class="metric-row">${[...meals,['scans','Daily scans','Successful admissions']].map(([key,label,hours])=>`<div class="metric ${shown==='all'?'':`gate-metric ${shown}`}"><span>${label}</span><strong data-count="${key}">${number(counts[key])}</strong><small>${hours}</small>${split(key)}</div>`).join('')}</div>${counts.other?`<p class="status-note">${number(counts.other)} historical scans have no meal assigned and are included in the daily total.</p>`:''}${older}`;
+    // The meal being served now is marked, but only on today's summary.
+    const live=query.get('date')===currentService.date,now=live?currentService.meal:null;
+    $('#summaryContent').innerHTML=`${scanner?`<h2 class="summary-view-title ${shown}">${scanner}</h2>`:''}<div class="metric-row">${[...meals,['scans','Daily scans','Successful admissions']].map(([key,label,hours])=>`<div class="metric ${shown==='all'?'':`gate-metric ${shown}`} ${key===now?'now':''} ${key==='scans'?'total':''}"><span>${label}${key===now?' <em class="now-tag">Now</em>':''}</span><strong data-count="${key}">${number(counts[key])}</strong><small>${hours}</small>${split(key)}</div>`).join('')}</div>${counts.other?`<p class="status-note">${number(counts.other)} historical scans have no meal assigned and are included in the daily total.</p>`:''}${older}`;
     // Tour-wise: meals served against PAX for every tour staying or served on this date.
-    const cell=(t,key)=>`<td class="meal ${t[key]>=t.pax?'full':''}"><b>${number(t[key])}</b> <small>of ${number(t.pax)} scanned</small></td>`;
+    const cell=(t,key)=>{const share=t.pax?Math.min(100,Number(t[key])/t.pax*100):0;return `<td class="meal ${t[key]>=t.pax?'full':''} ${key===now?'now':''}"><b>${number(t[key])}</b> <small>of ${number(t.pax)} scanned</small><span class="bar" aria-hidden="true"><i style="width:${share.toFixed(1)}%"></i></span></td>`;};
     const total=key=>report.reduce((n,t)=>n+(Number(t[key])||0),0);
-    $('#tourReport').innerHTML=`<h2>By tour${scanner?` · ${scanner}`:''}</h2><p>Meals scanned${scanner?` on the ${e(scanner.toLowerCase())}`:''} for each tour against its PAX, for tours staying or served on this date. Sorted by office, then most ${e(currentService.mealLabel.toLowerCase())} scans first.</p>${report.length?`<div class="tablewrap"><table class="report"><thead><tr><th>Tour ID</th><th>Office</th><th>PAX</th>${meals.map(([,label])=>`<th>${label}</th>`).join('')}</tr></thead><tbody>${report.map(t=>`<tr><td><strong>${e(t.tour_id||'—')}</strong></td><td>${e(t.office)}</td><td>${e(t.pax)}</td>${meals.map(([key])=>cell(t,key)).join('')}</tr>`).join('')}</tbody><tfoot><tr><td colspan="2">${number(report.length)} tour${report.length===1?'':'s'}</td><td>${number(total('pax'))}</td>${meals.map(([key])=>`<td>${number(total(key))}</td>`).join('')}</tr></tfoot></table></div>`:'<div class="empty"><p>No tours were staying on this date.</p></div>'}`;
+    $('#tourReport').innerHTML=`<h2>By tour${scanner?` · ${scanner}`:''}</h2><p>Meals scanned${scanner?` on the ${e(scanner.toLowerCase())}`:''} for each tour against its PAX, for tours staying or served on this date. Sorted by office, then most ${e(currentService.mealLabel.toLowerCase())} scans first.</p>${report.length?`<div class="tablewrap"><table class="report"><thead><tr><th>Tour ID</th><th>Office</th><th class="num">PAX</th>${meals.map(([key,label])=>`<th class="${key===now?'now':''}">${label}</th>`).join('')}</tr></thead><tbody>${report.map(t=>`<tr><td><strong>${e(t.tour_id||'—')}</strong></td><td class="office">${e(t.office)}</td><td class="num">${e(t.pax)}</td>${meals.map(([key])=>cell(t,key)).join('')}</tr>`).join('')}</tbody><tfoot><tr><td colspan="2">${number(report.length)} tour${report.length===1?'':'s'}</td><td class="num">${number(total('pax'))}</td>${meals.map(([key])=>`<td>${number(total(key))}</td>`).join('')}</tr></tfoot></table></div>`:'<div class="empty"><p>No tours were staying on this date.</p></div>'}`;
+    $('#summaryLive').textContent=live?`Updated ${clock12(currentService.serverTime||new Date())} · refreshes every minute`:'';
   }
-  liveFilters($('#summaryFilters'),load);await load();
+  liveFilters($('#summaryFilters'),load);
+  // Today's summary keeps itself current during service: once a minute while the page is on screen.
+  viewTimer=setInterval(()=>{if(!document.hidden&&currentView==='summary'&&dateInput.value===today())guard(load);},60000);
+  await load();
 }
 
 const megabytes = bytes => `${(bytes/1e6).toFixed(1)} MB`;
@@ -571,7 +643,7 @@ async function scannerView(){
   await stopScanner();currentView='scanner';
   offlineData=readStored(OFFLINE_DATA_KEY,null);scanQueue=readStored(OFFLINE_QUEUE_KEY,[]);connected=true;const savedGate=readStored(GATE_KEY,'men');gate=GATE_LABELS[savedGate]?savedGate:'men';
   navigator.serviceWorker?.register('/sw.js',{scope:'/scanner'}).catch(()=>{});
-  $('#app').innerHTML=`<div class="scanner-shell"><nav class="gate-tabs" role="tablist" aria-label="Scanner">${Object.entries(GATE_LABELS).map(([key,label])=>`<button type="button" role="tab" class="gate-tab ${key}" data-gate="${key}">${label}</button>`).join('')}</nav><header class="scanner-head"><h1><img src="${LOGO}" alt="" width="44" height="47"><span id="scannerTitle">Mawaid scanner</span></h1><span class="link-chip" id="linkChip"></span></header><small>Faiz-e-Husaini Karbala · Karbala time</small><div class="scan-result" id="scanResult" role="status" aria-live="assertive"><strong>Connecting…</strong></div><div class="camera-box" id="reader"></div><form class="number-scan" id="numberScan" autocomplete="off"><label for="cardNumber">QR won’t scan? Type the number under it. No number on the card? Type its tour number</label><div><input id="cardNumber" inputmode="numeric" enterkeyhint="go" maxlength="16" placeholder="e.g. 015253 or 5253" autocomplete="off" required><button class="primary" id="numberSubmit">Check</button></div></form><button class="primary" id="startCamera">Start camera</button><p class="scan-tip" id="scanTip">Hold one QR inside the frame. Green screen and a high beep: admit. Red screen and a buzzer: do not admit.</p><details class="manual"><summary>Use a USB scanner or enter a QR value</summary><form id="manualScan"><input id="manualCode" aria-label="QR code value" placeholder="MW1:…" autocomplete="off" required><button id="manualSubmit">Scan</button></form></details><p class="status-note" id="scannerStatus"></p>${role==='admin'?'<a href="/">Back to printing system</a>':''}</div><div class="flash" id="flash" hidden><strong></strong><span></span></div>`;
+  $('#app').innerHTML=`<div class="scanner-shell"><nav class="gate-tabs" role="tablist" aria-label="Scanner">${Object.entries(GATE_LABELS).map(([key,label])=>`<button type="button" role="tab" class="gate-tab ${key}" data-gate="${key}">${label}</button>`).join('')}</nav><header class="scanner-head"><h1><img src="${LOGO}" alt="" width="44" height="47"><span><span id="scannerTitle">Mawaid scanner</span><small>Faiz-e-Husaini · Karbala time</small></span></h1><span class="link-chip" id="linkChip"></span></header><div class="scan-result" id="scanResult" role="status" aria-live="assertive"><strong>Connecting…</strong></div><p class="phone-tally" id="phoneTally" aria-live="off"></p><div class="camera-wrap" id="cameraWrap"><button class="primary camera-start" id="startCamera">${icon('camera')}<span>Start camera</span></button><div class="camera-box" id="reader"></div><form class="number-scan" id="numberScan" autocomplete="off"><label for="cardNumber"><span>QR won’t scan? Type the number under it.</span> <small>No number on the card? Type its tour number</small></label><div><input id="cardNumber" inputmode="numeric" enterkeyhint="go" maxlength="16" placeholder="015253 or 5253" autocomplete="off" required><button class="primary" id="numberSubmit">Check</button></div></form></div><p class="scan-tip" id="scanTip">Hold one QR inside the frame. Green screen and a high beep: admit. Red screen and a buzzer: do not admit.</p><details class="manual"><summary>Use a USB scanner or enter a QR value</summary><form id="manualScan"><input id="manualCode" aria-label="QR code value" placeholder="MW1:…" autocomplete="off" required><button id="manualSubmit">Scan</button></form></details><p class="status-note" id="scannerStatus"></p>${role==='admin'?'<a href="/">Back to printing system</a>':''}</div><div class="flash" id="flash" hidden><strong></strong><span></span></div>`;
   $('#app').addEventListener('pointerdown',unlockAudio);$('#app').addEventListener('keydown',unlockAudio);
   $('#flash').onclick=()=>{$('#flash').hidden=true;};
   // Switching tab changes the scanner for the next scan; the camera keeps running.
@@ -585,7 +657,11 @@ async function scannerView(){
   // while it stays in view and until it has been out of view for SAME_CARD_MS, so a card held up a little too long
   // never turns an admitted guest's screen red with ALREADY SCANNED. Every other card is checked straight away.
   let lastCode='',lastAt=0,readyTimer=null;const seenCards=new Map();
-  const ready=(now=false)=>{if(!scannerBusy&&(now||Date.now()-lastAt>=5000)){if(service?.meal)showResult('',`${GATE_LABELS[gate]} · Ready to scan`,`${service.mealLabel} · ${service.date}${connected?'':' · Offline'}`);}};
+  const ready=(now=false)=>{if(!scannerBusy&&(now||Date.now()-lastAt>=5000)){if(service?.meal)showResult('','Ready to scan',`${GATE_LABELS[gate]} scanner · ${service.mealLabel} · ${dayName(service.date)}${connected?'':' · Offline'}`);}showTally();};
+  // What this phone has done for the meal now being served on this tab, so gate staff can tell the kitchen at a glance.
+  const showTally=()=>{const box=$('#phoneTally');if(!box)return;const t=readStored(TALLY_KEY,null),key=service?.meal?`${service.date}|${service.meal}|${gate}`:'';
+    box.textContent=t&&t.key===key&&(t.green||t.red)?`This phone, ${service.mealLabel.toLowerCase()}: ${number(t.green)} allowed · ${number(t.red)} turned away`:'';};
+  const countTally=(result,at)=>{const s=karbalaService(at,offlineData?.meals||service?.meals),meal=result.meal||s.meal;if(!meal)return;const key=`${result.date||s.date}|${meal}|${gate}`;let t=readStored(TALLY_KEY,null);if(!t||t.key!==key)t={key,green:0,red:0};t[result.status==='green'?'green':'red']++;store(TALLY_KEY,t);showTally();};
   const readyLater=()=>{clearTimeout(readyTimer);readyTimer=setTimeout(ready,5000);};
   // True when the camera is still showing a card it has just checked; each sighting restarts the wait.
   const stillInView=code=>{
@@ -628,8 +704,9 @@ async function scannerView(){
     try{sessionStorage.setItem(RESUME_CAMERA_KEY,camera?'1':'0');}catch{}
     location.reload();
   };
-  const cameraButton=()=>{$('#startCamera').textContent=camera?'Stop camera':'Start camera';$('#startCamera').classList.toggle('primary',!camera);};
-  async function stopScannerCamera(){if(camera){const running=camera;camera=null;try{await running.stop();}catch{}try{running.clear();}catch{}}cameraButton();}
+  // Off, the button fills the camera preview; on, it becomes a plain Stop camera button under it.
+  const cameraButton=()=>{$('#startCamera').innerHTML=`${camera?'':icon('camera')}<span>${camera?'Stop camera':'Start camera'}</span>`;$('#startCamera').classList.toggle('primary',!camera);$('#cameraWrap').classList.toggle('live',!!camera);};
+  async function stopScannerCamera(){if(camera){const running=camera;camera=null;try{await running.stop();}catch{}try{running.clear();}catch{}}cameraButton();keepAwake(false);}
   // entry: { code } for a QR read by the camera or a USB scanner, or { number } for a card number typed at the gate.
   async function checkCard(entry,requestKey,at,gate){
     if(connected){
@@ -663,7 +740,7 @@ async function scannerView(){
     const byTour=typed&&result.by_tour;
     const hint=typed&&duplicate&&!result.by_tour&&typedTour(code.slice(2))?`No. ${code} is guest ${code.slice(0,2)}’s card. If this card has no number, type only its tour number`:'';
     const detail=[result.message+((duplicate||result.reason==='breakfast_repeat')&&result.firstScannedAt?`, at ${clock12(result.firstScannedAt)}${sinceText(result.firstScannedAt,result.serverTime)}`:''),hint||(byTour?`Tour no. ${typedTour(code)}`:typed?`No. ${code}`:result.person_no?`Person ${result.person_no}`:''),result.offline?`Checked offline · card list from ${listTime(offlineData?.updatedAt)}`:''].filter(Boolean).join(' · ');
-    showResult(result.status==='green'?'green':'red',title,detail);flash(result.status==='green',title,detail,typed);
+    showResult(result.status==='green'?'green':'red',title,detail);flash(result.status==='green',title,detail,typed);countTally(result,at);
     beep(result.status==='green',duplicate);
     // After green the next card can be scanned as soon as the flash clears; the same card stays ignored while in view.
     setTimeout(()=>{scannerBusy=false;},result.status==='green'?(typed?TYPED_FLASH_MS:GREEN_FLASH_MS):1300);
@@ -674,7 +751,7 @@ async function scannerView(){
     const starting=new window.MawaidCamera('reader');
     try{await starting.start({facingMode:'environment'},{fps:20,qrbox:{width:220,height:220}},decoded=>submit(decoded,true),()=>{});}
     catch(err){try{starting.clear();}catch{}throw new Error(/NotAllowed|Permission/i.test(String(err?.name||err))?'Camera access was blocked. Allow the camera for this site in your browser settings, then try again.':'The camera could not start. Close other apps using the camera, or use a USB scanner.');}
-    camera=starting;cameraButton();
+    camera=starting;cameraButton();keepAwake(true);
   };
   $('#startCamera').onclick=()=>guard(()=>busy($('#startCamera'),async()=>{
     unlockAudio();
@@ -701,10 +778,21 @@ async function scannerView(){
   if(resume==='1')openCamera().catch(()=>{});
   await update();
   // Hidden phones make no periodic requests. A phone whose connection returns updates straight away.
-  scannerVisibility=()=>{if(!document.hidden)void update();};
+  // The screen lock is dropped by the phone whenever the page is hidden, so it is taken again on return.
+  scannerVisibility=()=>{if(!document.hidden){void update();if(camera)keepAwake(true);}};
   document.addEventListener('visibilitychange',scannerVisibility);window.addEventListener('online',scannerVisibility);
   scannerTimer=setInterval(update,60000);
 }
+// While the camera runs, the gate phone's screen stays on: a phone that dims and locks mid-service stops its camera.
+let wakeLock=null;
+async function keepAwake(on){
+  try{
+    if(on&&!wakeLock&&!document.hidden&&navigator.wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null;});}
+    else if(!on&&wakeLock){const held=wakeLock;wakeLock=null;await held.release();}
+  }catch{wakeLock=null;}
+}
+// This phone's allowed / turned-away count for the current meal on its tab.
+const TALLY_KEY='mawaidPhoneTally';
 function showResult(color,title,detail){const box=$('#scanResult');if(!box)return;box.className=`scan-result ${color}`;box.innerHTML=`<strong>${e(title)}</strong><small>${e(detail)}</small>`;}
 // A full-screen colour flash, so gate staff can see the result while watching the queue. Tap to dismiss.
 // Green clears quickly so the queue keeps moving; red stays up long enough to stop the guest.
