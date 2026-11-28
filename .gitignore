@@ -10,3 +10,6 @@ dist/
 .dev.vars*
 .env.*
 !.env.example
+
+# Local copies of live database rows; never committed.
+backups/
