@@ -52,7 +52,7 @@ test('NKERP is used only to move a stay off a late Pehli: a visit alone does not
     f.setTime('2026-10-22T10:00:00Z');
     assert.equal((await scan(f, cards[0].token)).body.reason, 'before_arrival');
     const data = (await f.scanner.get('/api/scanner/data').expect(200)).body, stay = data.tours.find(t => t[0] === december);
-    assert.deepEqual(stay.slice(1), ['2026-12-17', '2026-12-22', 3, 1, [['2026-12-17', '2026-12-22']]]);
+    assert.deepEqual(stay.slice(1), ['2026-12-17', '2026-12-22', 3, 1, [['2026-12-17', '2026-12-22']], null, null]);
     assert.doesNotMatch(JSON.stringify(data), /26\/3449|FH Karachi/, 'no tour IDs or offices reach the phones');
   } finally { f.close(); }
 });

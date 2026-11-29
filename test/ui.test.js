@@ -549,8 +549,8 @@ test('scanner: a card number typed under the camera is checked online and offlin
  w.fetch=async(url,options)=>{if(offline)throw new TypeError('Failed to fetch');requests.push(url);return online(url,options);};
  await waitFor(()=>d.querySelector('#scanResult')?.textContent.includes('Ready to scan'));
  const saved=JSON.parse(w.localStorage.getItem('mawaidScannerData'));
- assert.equal(saved.v,2);assert.equal(saved.cards.old,undefined,'the old list was replaced');
- assert.deepEqual(Object.values(saved.cards).map(c=>c.slice(4)).sort(),[[1,'3205'],[2,'3205'],[3,'3205']]);
+ assert.equal(saved.v,3);assert.equal(saved.cards.old,undefined,'the old list was replaced');
+ assert.deepEqual(Object.values(saved.cards).map(c=>c.slice(4,6)).sort(),[[1,'3205'],[2,'3205'],[3,'3205']]);
  // The number box sits right under the camera preview, on the same screen, with a number keypad.
  const form=d.querySelector('#numberScan'),input=d.querySelector('#cardNumber');
  assert.equal(d.querySelector('#reader').nextElementSibling,form);assert.equal(input.getAttribute('inputmode'),'numeric');

@@ -4,12 +4,12 @@ import { rateLimit } from 'express-rate-limit';
 import { randomBytes, randomUUID, createHash, timingSafeEqual, scryptSync } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { openDatabase, transaction } from './db.js';
-import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, TIME_ZONE, START_DATE } from './rules.js';
+import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, isGroupOffice, TIME_ZONE, START_DATE } from './rules.js';
 import { makeLabels } from './labels.js';
 import { tourList, safariList, scanLogQuery, gateCountQuery, gateCounts, BATCH_LIST_SQL } from './list-queries.js';
-import { ISSUED_SQL, VOIDED_SQL } from './tour-list.js';
+import { ISSUED_SQL, PARTY_SQL, VOIDED_SQL } from './tour-list.js';
 import { SUMMARY_SQL, GATE_SUMMARY_SQL, summaryWithGates, tourReportQuery } from './summary.js';
-import { SCAN_SQL, FIRST_ADMISSION_SQL, REPEAT_REASONS, GREEN_REASONS, SCAN_REASONS as reasons, offlineTime, scanGate, scanEntry, tourParam } from './scan-query.js';
+import { SCAN_SQL, FIRST_ADMISSION_SQL, REPEAT_REASONS, GREEN_REASONS, scanMessage, offlineTime, scanGate, scanEntry, tourParam } from './scan-query.js';
 import { STICKER_BASE_SQL, TYPED_SQL, assignStickers, typedCard, typedParams, stickerTour, looseTyped, currentTyped } from './sticker.js';
 import { offlineData } from './offline.js';
 import { planSync, skippedWarning, heldTourIds, keptStays } from './sync-plan.js';
@@ -131,9 +131,11 @@ export function createApp(options = {}) {
       const tour = db.prepare('SELECT * FROM tours WHERE id=?').get(id); if (!tour) throw fail('Tour not found.', 404);
       tour.tour_id ??= tour.shared_tour_id;
       if (!tour.active) throw fail('This source tour is no longer active.');
-      const count = db.prepare('SELECT COUNT(*) AS n FROM people WHERE tour_id=?').get(id).n;
-      for (const v of db.prepare(VOIDED_SQL).all(JSON.stringify([id]))) if (cards.length < 500) cards.push({ ...tour, ...v, reissue: true, id: uid(), token: token(), printed_at: stamp });
-      for (let n = count + 1; n <= tour.pax && cards.length < 500; n++) cards.push({ ...tour, id: uid(), tour_key: id, person_id: uid(), person_no: n, token: token(), printed_at: stamp });
+      const count = db.prepare('SELECT COUNT(*) AS n FROM people WHERE tour_id=?').get(id).n, party = db.prepare(`SELECT ${PARTY_SQL} AS n FROM tours t WHERE t.id=?`).get(id).n;
+      for (const v of db.prepare(VOIDED_SQL).all(JSON.stringify([id]))) if (cards.length < 500) cards.push({ ...tour, ...v, party: v.party === 1 ? 1 : null, reissue: true, id: uid(), token: token(), printed_at: stamp });
+      // A group stay (see GROUP_OFFICES in rules.js) prints one card for the whole tour: person 1's, marked party.
+      if (party === 1 || (!count && isGroupOffice(tour.office))) { if (!count && cards.length < 500) cards.push({ ...tour, party: 1, id: uid(), tour_key: id, person_id: uid(), person_no: 1, token: token(), printed_at: stamp }); continue; }
+      for (let n = count + 1; n <= tour.pax && cards.length < 500; n++) cards.push({ ...tour, party: null, id: uid(), tour_key: id, person_id: uid(), person_no: n, token: token(), printed_at: stamp });
     }
     if (!cards.length) throw fail('All selected people already have cards. Print them again from Print log, or add a tour for new cards.');
     // Card numbers continue after the highest already printed for the tour number in overlapping stays (see sticker.js).
@@ -147,7 +149,7 @@ export function createApp(options = {}) {
         const latest = db.prepare('SELECT pax FROM tours WHERE id=?').get(c.tour_key);
         if (!latest || c.person_no > latest.pax) throw fail('Tour changed while preparing labels. Refresh and try again.', 409);
         if (!c.reissue) db.prepare('INSERT INTO people(id,tour_id,person_no,sticker_no,sticker_tour) VALUES(?,?,?,?,?)').run(c.person_id, c.tour_key, c.person_no, c.sticker_no, c.sticker_tour);
-        db.prepare('INSERT INTO cards(id,person_id,batch_id,token_hash,created_at) VALUES(?,?,?,?,?)').run(c.id, c.person_id, batchId, hash(c.token), stamp);
+        db.prepare('INSERT INTO cards(id,person_id,batch_id,token_hash,created_at,party) VALUES(?,?,?,?,?,?)').run(c.id, c.person_id, batchId, hash(c.token), stamp, c.party ?? null);
       }
       const remaining = ids.reduce((sum,id)=>sum+Math.max(0,db.prepare(`SELECT t.pax-${ISSUED_SQL} AS n FROM tours t WHERE t.id=?`).get(id).n),0);
       return { id: batchId, count: cards.length, remaining };
@@ -187,7 +189,7 @@ export function createApp(options = {}) {
     });
     const earlier = REPEAT_REASONS.includes(result.reason) ? db.prepare(FIRST_ADMISSION_SQL).get(result.person_id, result.date, result.meal) : null;
     // A network replay can acknowledge a prior admission but must not show a fresh green gate.
-    res.json({ ...result, replayed: !!result.replayed, firstScannedAt: earlier?.scanned_at || null, status: GREEN_REASONS.includes(result.reason) && !result.replayed ? 'green' : 'red', message: result.replayed ? 'Request already processed — check the scan log before admitting' : reasons[result.reason], serverTime: now().toISOString() });
+    res.json({ ...result, replayed: !!result.replayed, firstScannedAt: earlier?.scanned_at || null, status: GREEN_REASONS.includes(result.reason) && !result.replayed ? 'green' : 'red', message: result.replayed ? 'Request already processed — check the scan log before admitting' : scanMessage(result), serverTime: now().toISOString() });
   });
   app.get('/api/logs', auth, (req, res) => {
     const { date = '', tour = '', status = '', office = '', gate = '' } = req.query;

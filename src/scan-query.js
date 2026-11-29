@@ -1,4 +1,5 @@
 import { typedCandidates, typedDigits, typedTour, looseTyped } from './sticker.js';
+import { PLAN_SQL } from './meal-plan.js';
 // The guest of tour number `tour` to count for a meal when a card is checked by its tour number: staying on `date` in an
 // active stay, within its PAX, holding a current card and not yet admitted for `meal`. The highest card number goes
 // first. CROSS JOIN keeps SQLite starting from people_sticker, so it reads only the people of that tour number instead
@@ -27,8 +28,9 @@ const HERE = tourHereSql('COALESCE(t.tour_id,t.shared_tour_id)', '?2');
 // Executed as a single statement; admission and daily counters commit with the log.
 // ?6 marks a scan checked on a phone without a connection and sent later; ?7 says that phone showed red,
 // so the guest was turned away and no meal is recorded even if the card was otherwise valid.
-// Breakfast is open to everyone and scanned only to count who came: every card is let in and counted once per
-// person, whatever its dates or status, and a repeat or an unlisted code is let in without being counted again.
+// Breakfast for a tour with no meal plan is open to everyone and scanned only to count who came: every card is let in
+// and counted once per person, whatever its dates or status, and a repeat or an unlisted code is let in without being
+// counted again. A tour with a meal plan is checked against it at breakfast too (below).
 // ?8 is the scanner tab that checked the card: 'men', 'women' or NULL (a phone on an older version).
 // ?9 is the number typed at the gate (NULL for a QR scan); ?10 is why a typed number found no card
 // ('unknown_number' or 'ambiguous_number', see sticker.js), NULL for a QR scan.
@@ -36,20 +38,37 @@ const HERE = tourHereSql('COALESCE(t.tour_id,t.shared_tour_id)', '?2');
 // tour who has not had this meal (freeGuestSql), chosen in this same statement so two gates never pick the same guest.
 // When none is left the scan is red with tour_full (green breakfast_repeat at breakfast). by_tour marks the scan when
 // the tour is staying; a tour number nobody is staying under is simply an unknown number.
-export const SCAN_SQL = `INSERT INTO scan_logs(request_key,card_id,person_id,tour_id,person_no,date,meal,reason,scanned_at,offline,gate,typed_code,by_tour)
- SELECT ?1,c.id,p.id,t.id,p.person_no,?2,?5,
+// With a meal plan from the thaal count (src/meal-plan.js; m is the plan of the card's tour ID), the plan replaces the
+// stay dates, the tour-is-here rule and the person's PAX check, at breakfast too: the card is green only when the date and
+// meal fall inside one of the tour's periods, and only while the meals counted for the tour ID stay below that period's
+// PAX. A tour with no plan keeps the rules above.
+// A group card (c.party, see GROUP_OFFICES in rules.js) counts the meal for the whole tour: guests is the period's PAX
+// less the meals already counted for the tour, or the stay's PAX when there is no plan. guests is kept only on an
+// admitted scan; the admission and daily counters carry it (migration 0010).
+const TID = 'COALESCE(t.tour_id,t.shared_tour_id)', PLAN = PLAN_SQL.on, PERIOD = PLAN_SQL.pax, COUNTED = PLAN_SQL.counted(TID);
+export const SCAN_SQL = `INSERT INTO scan_logs(request_key,card_id,person_id,tour_id,person_no,date,meal,reason,scanned_at,offline,gate,typed_code,by_tour,guests)
+ SELECT ?1,card_id,person_id,stay,person_no,?2,?5,reason,?3,?6,?8,?9,by_tour,CASE WHEN reason='admitted' THEN guests END FROM (SELECT c.id AS card_id,p.id AS person_id,t.id AS stay,p.person_no,
  CASE WHEN c.id IS NULL THEN CASE WHEN ?11 IS NOT NULL AND ${TOUR_STAYING} THEN CASE WHEN ?5='breakfast' THEN 'breakfast_repeat' ELSE 'tour_full' END
   WHEN ?5='breakfast' THEN 'breakfast_unlisted' ELSE COALESCE(?10,'unknown_card') END
- WHEN ?5='breakfast' THEN CASE WHEN ${SERVED} AND NOT ${MOVABLE} THEN 'breakfast_repeat'
+ WHEN ?5='breakfast' THEN CASE WHEN ${PLAN} AND ${PERIOD} IS NULL THEN ${PLAN_SQL.outside}
+  WHEN ${SERVED} AND NOT ${MOVABLE} THEN 'breakfast_repeat'
+  WHEN ${PLAN} AND ${COUNTED}>=${PERIOD} THEN 'meal_pax_full'
+  WHEN ?7=1 THEN 'offline_declined' ELSE 'admitted' END
+ WHEN ${PLAN} THEN CASE WHEN ${PERIOD} IS NULL THEN ${PLAN_SQL.outside}
+  WHEN c.revoked_at IS NOT NULL THEN 'replaced_card'
+  WHEN ${SERVED} AND NOT ${MOVABLE} THEN 'already_scanned'
+  WHEN ${COUNTED}>=${PERIOD} THEN 'meal_pax_full'
   WHEN ?7=1 THEN 'offline_declined' ELSE 'admitted' END
  WHEN (t.active=0 OR ?2<t.arrival OR ?2>t.departure) AND NOT ${HERE}
   THEN CASE WHEN t.active=0 THEN 'inactive_tour' WHEN ?2<t.arrival THEN 'before_arrival' ELSE 'after_departure' END
  WHEN c.revoked_at IS NOT NULL THEN 'replaced_card'
  WHEN p.person_no>t.pax THEN 'over_capacity' WHEN ?5 IS NULL THEN 'outside_meal_time'
  WHEN ${SERVED} AND NOT ${MOVABLE} THEN 'already_scanned'
- WHEN ?7=1 THEN 'offline_declined' ELSE 'admitted' END,?3,?6,?8,?9,CASE WHEN ?11 IS NOT NULL AND (c.id IS NOT NULL OR ${TOUR_STAYING}) THEN 1 END
+ WHEN ?7=1 THEN 'offline_declined' ELSE 'admitted' END AS reason,
+ CASE WHEN ?11 IS NOT NULL AND (c.id IS NOT NULL OR ${TOUR_STAYING}) THEN 1 END AS by_tour,
+ CASE WHEN c.party=1 THEN CASE WHEN ${PLAN} THEN ${PERIOD}-${COUNTED} ELSE t.pax END END AS guests
  FROM (SELECT 1) LEFT JOIN cards c ON c.token_hash=CASE WHEN ?11 IS NULL THEN ?4 ELSE (SELECT token_hash FROM (${freeGuestSql('?11', '?2', '?5')})) END
- LEFT JOIN people p ON p.id=c.person_id LEFT JOIN tours t ON t.id=p.tour_id
+ LEFT JOIN people p ON p.id=c.person_id LEFT JOIN tours t ON t.id=p.tour_id LEFT JOIN meal_plans m ON m.tour_id=${TID})
  WHERE true ON CONFLICT(request_key) DO NOTHING RETURNING *`;
 // A duplicate scan shows when that meal was first served.
 export const FIRST_ADMISSION_SQL = 'SELECT scanned_at FROM admissions WHERE person_id=? AND date=? AND meal=?';
@@ -62,7 +81,11 @@ export const SCAN_REASONS = { admitted: 'Welcome — meal allowed', before_arriv
   tour_full: 'Every guest of this tour has already had this meal',
   offline_declined: 'Turned away by a phone that was offline',
   unknown_number: 'No card or tour has this number. Check the number, or scan the QR code', ambiguous_number: 'This number matches more than one guest. Scan the QR code',
+  before_first_meal: 'Before first meal — this tour’s meals have not started', after_last_meal: 'After last meal — this tour’s meals have ended',
+  away_for_meal: 'Not counted for this meal — the tour is away from Karbala', meal_pax_full: 'Every guest counted for this meal has already eaten',
   breakfast_repeat: 'Welcome — already counted for breakfast', breakfast_unlisted: 'Welcome — breakfast is open to all. Card not on the list, so not counted' };
+// The message shown for a scan. A group card's admission says how many meals it counted.
+export const scanMessage = result => result.reason === 'admitted' && result.guests ? `Welcome — group card: ${result.guests} meal${result.guests === 1 ? '' : 's'} counted for the tour` : SCAN_REASONS[result.reason];
 // The scanner has a Men's and a Women's tab. A phone on an older version sends no gate, which stays NULL.
 export const GATES = ['men', 'women'];
 export function scanGate(body) {

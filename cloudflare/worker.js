@@ -1,5 +1,6 @@
-import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, tourIdSql, TIME_ZONE, START_DATE } from '../src/rules.js';
-import { SCAN_SQL, FIRST_ADMISSION_SQL, REPEAT_REASONS, GREEN_REASONS, SCAN_REASONS as reasons, offlineTime, scanGate, scanEntry, tourParam } from '../src/scan-query.js';
+import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, tourIdSql, isGroupOffice, TIME_ZONE, START_DATE } from '../src/rules.js';
+import { SCAN_SQL, FIRST_ADMISSION_SQL, REPEAT_REASONS, GREEN_REASONS, scanMessage, offlineTime, scanGate, scanEntry, tourParam } from '../src/scan-query.js';
+import { plansFromFeed, planChanges, readFeed, validFeedUrl, UPSERT_PLANS_SQL, REMOVE_PLANS_SQL } from '../src/meal-plan.js';
 import { STICKER_BASE_SQL, TYPED_SQL, assignStickers, typedCard, typedParams, stickerTour, looseTyped, currentTyped } from '../src/sticker.js';
 import { SUMMARY_SQL, GATE_SUMMARY_SQL, summaryWithGates, tourReportQuery } from '../src/summary.js';
 import { offlineData } from '../src/offline.js';
@@ -7,7 +8,7 @@ import { planSync, skippedWarning, heldTourIds, keptStays } from '../src/sync-pl
 import { nkerpArrivals, readVisits, storedMoves } from '../src/nkerp.js';
 import { hash, randomToken, equal, seal, unseal } from './crypto.js';
 import { tourList, safariList, scanLogQuery, gateCountQuery, gateCounts, BATCH_LIST_SQL } from '../src/list-queries.js';
-import { ISSUED_SQL, VOIDED_SQL } from '../src/tour-list.js';
+import { ISSUED_SQL, PARTY_SQL, VOIDED_SQL } from '../src/tour-list.js';
 import { ARCHIVE_DATASETS, archiveSql, archiveCutoff, archivePage, cleanupDay, CLEAR_ROWS, CLEAR_PDFS, CLEANUP_WRITE_BUDGET, CLEANUP_CHUNK_WRITES } from '../src/archive.js';
 export const MAX_LABELS = 100;
 const DEFAULT_PRINTER={widthMm:76.2,heightMm:50.8,name:'ZDesigner ZD220-203dpi ZPL',confirmed:true};
@@ -165,12 +166,14 @@ export async function handleRequest(request,env,clock=()=>new Date()){
   return json(await all(db,query.sql,...query.params));
  }
  if(path==='/api/settings'&&method==='GET'){
-  const info=await stmt(db,'SELECT 1').all();return json({printer:await getSetting(db,'printer',DEFAULT_PRINTER),source:await getSetting(db,'source',DEFAULT_SOURCE),sync:await getSetting(db,'sync',null),syncError:await getSetting(db,'syncError',null),nkerp:await nkerpStatus(db,env),nkerpError:await getSetting(db,'nkerpError',null),nkerpMoved:await getSetting(db,'nkerpMoved',null),timeZone:TIME_ZONE,hosting:'cloudflare-free',maxLabels:MAX_LABELS,databaseBytes:info.meta?.size_after||0,databaseLimitBytes:500_000_000});
+  const info=await stmt(db,'SELECT 1').all();return json({printer:await getSetting(db,'printer',DEFAULT_PRINTER),source:await getSetting(db,'source',DEFAULT_SOURCE),sync:await getSetting(db,'sync',null),syncError:await getSetting(db,'syncError',null),nkerp:await nkerpStatus(db,env),nkerpError:await getSetting(db,'nkerpError',null),nkerpMoved:await getSetting(db,'nkerpMoved',null),mealPlan:await mealPlanStatus(db),timeZone:TIME_ZONE,hosting:'cloudflare-free',maxLabels:MAX_LABELS,databaseBytes:info.meta?.size_after||0,databaseLimitBytes:500_000_000});
  }
  if(path==='/api/settings'&&method==='POST'){
   const body=await boundedBody(request,8192),statements=[];
   if(body.printer){const p=body.printer;if(![p.widthMm,p.heightMm].every(n=>typeof n==='number'&&Number.isFinite(n))||p.widthMm<40||p.widthMm>104||p.heightMm<50.8||p.heightMm>200||(p.heightMm<80&&p.widthMm<70)||typeof p.name!=='string'||!p.name.trim()||p.name.length>150)throw fail('Enter a supported label size and printer name.');statements.push(settingStmt(db,'printer',{widthMm:p.widthMm,heightMm:p.heightMm,name:p.name,confirmed:true}));}
   if(body.source){const s=body.source;if(!/^[\w-]{20,100}$/.test(s.spreadsheetId)||typeof s.tab!=='string'||!s.tab.trim()||s.tab.length>100)throw fail('Enter a valid spreadsheet URL and tab name.');const times=s.dailyTimes||[];if(!Array.isArray(times)||times.length>24||times.some(t=>typeof t!=='string'||!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(t)))throw fail('Daily times must use HH:mm.');statements.push(settingStmt(db,'source',{spreadsheetId:s.spreadsheetId,tab:s.tab.trim(),dailyTimes:[...new Set(times)].sort()}));}
+  // The thaal count's meal plan feed link (src/meal-plan.js). An empty link turns the meal plan off.
+  if(body.mealPlan){const u=String(body.mealPlan.url??'').trim();if(u&&!validFeedUrl(u))throw fail('Enter the meal plan feed as an https link.');statements.push(u?settingStmt(db,'mealPlanSource',{url:u}):stmt(db,"DELETE FROM settings WHERE key='mealPlanSource'"));if(!u)statements.push(stmt(db,'DELETE FROM meal_plans'),stmt(db,"DELETE FROM settings WHERE key IN ('mealPlan','mealPlanError')"));}
   if(statements.length)await db.batch(statements);return json({ok:true});
  }
  if(path==='/api/archive'&&method==='GET'){
@@ -185,6 +188,8 @@ export async function handleRequest(request,env,clock=()=>new Date()){
   return json({rows,next:rows.length===limit?rows.at(-1).cursor:null});
  }
  if(path==='/api/archive/clear'&&method==='POST')return clearArchived(db,await boundedBody(request,1024),clock());
+ // Reads the meal plan feed now, instead of waiting for the next ten-minute read.
+ if(path==='/api/meal-plan/refresh'&&method==='POST'){const result=await refreshMealPlan(env,clock());if(result.error)throw fail(result.error,502);if(result.skipped)throw fail('Enter the meal plan feed link first.');return json(result);}
  if(path==='/api/sync/request'&&method==='POST'){await settingStmt(db,'syncRequestedAt',stamp).run();return json({ok:true});}
  throw fail('Not found.',404);
 }
@@ -204,7 +209,7 @@ async function scan(db,body,now){
  const row=await first(db,SCAN_SQL,body.requestKey,service.date,at.toISOString(),found.hash,service.meal,offlineAt?1:0,offlineAt&&body.offlineStatus==='red'?1:0,gate,typed,found.miss,tourParam(entry,found));
  const result=row||await first(db,'SELECT * FROM scan_logs WHERE request_key=?',body.requestKey);
  const replayed=!row,earlier=REPEAT_REASONS.includes(result.reason)?await first(db,FIRST_ADMISSION_SQL,result.person_id,result.date,result.meal):null;
- return json({...result,replayed,firstScannedAt:earlier?.scanned_at||null,status:GREEN_REASONS.includes(result.reason)&&!replayed?'green':'red',message:replayed?'Request already processed — check the scan log before admitting':reasons[result.reason],serverTime:now.toISOString()});
+ return json({...result,replayed,firstScannedAt:earlier?.scanned_at||null,status:GREEN_REASONS.includes(result.reason)&&!replayed?'green':'red',message:replayed?'Request already processed — check the scan log before admitting':scanMessage(result),serverTime:now.toISOString()});
 }
 async function batchManifest(db,id,env){
  const row=await first(db,'SELECT id,envelope,pdf IS NOT NULL AS pdf_ready,remaining FROM batches WHERE id=?',id);
@@ -220,15 +225,18 @@ async function issueLabels(db,body,env,stamp){
  const selected=body.tourIds;
  if(!Array.isArray(selected)||!selected.length||selected.length>500||selected.some(id=>typeof id!=='string'||id.length>100))throw fail('Select valid tours.');
  const ids=[...new Set(selected)];
- const rows=await all(db,`SELECT t.id AS tour_key,${tourIdSql('t.')} AS tour_id,t.office,t.arrival,t.departure,t.pax,t.active,${ISSUED_SQL} AS issued,(SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS people FROM tours t WHERE t.id IN(SELECT value FROM json_each(?)) ORDER BY t.arrival,tour_id`,JSON.stringify(ids));
+ const rows=await all(db,`SELECT t.id AS tour_key,${tourIdSql('t.')} AS tour_id,t.office,t.arrival,t.departure,t.pax,t.active,${ISSUED_SQL} AS issued,(SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS people,${PARTY_SQL} AS party FROM tours t WHERE t.id IN(SELECT value FROM json_each(?)) ORDER BY t.arrival,tour_id`,JSON.stringify(ids));
  if(rows.length!==ids.length)throw fail('Tour not found.',404);
  const voided=new Map();for(const v of await all(db,VOIDED_SQL,JSON.stringify(ids)))voided.set(v.tour_key,[...(voided.get(v.tour_key)||[]),v]);
  const cards=[];let remaining=0;
  for(const r of rows){
   if(!r.active)throw fail('This source tour is no longer active.');
-  remaining+=Math.max(0,r.pax-r.issued);
-  for(const v of voided.get(r.tour_key)||[])if(cards.length<MAX_LABELS)cards.push({...r,...v,reissue:true,id:crypto.randomUUID(),token:randomToken(),printed_at:stamp});
-  for(let n=r.people+1;n<=r.pax&&cards.length<MAX_LABELS;n++)cards.push({...r,id:crypto.randomUUID(),person_id:crypto.randomUUID(),person_no:n,token:randomToken(),printed_at:stamp});
+  // A group stay (see GROUP_OFFICES in rules.js) prints one card for the whole tour: person 1's, marked party.
+  const group=r.party===1||(!r.people&&isGroupOffice(r.office)),own=voided.get(r.tour_key)||[];
+  remaining+=group?(r.issued>=r.pax?0:1):Math.max(0,r.pax-r.issued);
+  for(const v of own)if(cards.length<MAX_LABELS)cards.push({...r,...v,party:v.party===1?1:null,reissue:true,id:crypto.randomUUID(),token:randomToken(),printed_at:stamp});
+  if(group){if(!r.people&&cards.length<MAX_LABELS)cards.push({...r,party:1,id:crypto.randomUUID(),person_id:crypto.randomUUID(),person_no:1,token:randomToken(),printed_at:stamp});continue;}
+  for(let n=r.people+1;n<=r.pax&&cards.length<MAX_LABELS;n++)cards.push({...r,party:null,id:crypto.randomUUID(),person_id:crypto.randomUUID(),person_no:n,token:randomToken(),printed_at:stamp});
  }
  if(!cards.length)throw fail('All selected people already have cards. Print them again from Print log, or add a tour for new cards.');
  // Card numbers continue after the highest already printed for the tour number in overlapping stays (see src/sticker.js).
@@ -241,7 +249,7 @@ async function issueLabels(db,body,env,stamp){
  const envelope=await seal({cards,printer,count:cards.length},env.SYNC_TOKEN);
  const statements=[stmt(db,"INSERT INTO batches(id,created_at,kind,request_key,envelope,remaining) VALUES(?,?,'initial',?,?,?)",id,stamp,body.requestKey,envelope,remaining),
   stmt(db,`INSERT INTO people(id,tour_id,person_no,sticker_no,sticker_tour) SELECT json_extract(value,'$.person_id'),json_extract(value,'$.tour_key'),json_extract(value,'$.person_no'),json_extract(value,'$.sticker_no'),json_extract(value,'$.sticker_tour') FROM json_each(?)`,newPeople),
-  stmt(db,`INSERT INTO cards(id,person_id,batch_id,token_hash,created_at) SELECT json_extract(value,'$.id'),json_extract(value,'$.person_id'),?,json_extract(value,'$.token_hash'),? FROM json_each(?)`,id,stamp,payload)];
+  stmt(db,`INSERT INTO cards(id,person_id,batch_id,token_hash,created_at,party) SELECT json_extract(value,'$.id'),json_extract(value,'$.person_id'),?,json_extract(value,'$.token_hash'),?,json_extract(value,'$.party') FROM json_each(?)`,id,stamp,payload)];
  try{await db.batch(statements);}catch(error){const existing=await first(db,'SELECT id FROM batches WHERE request_key=?',body.requestKey);if(existing)return json({...await batchManifest(db,existing.id,env),existing:true});throw error;}
  return json({id,count:cards.length,remaining,cards,printer,requiresPdfUpload:true},201);
 }
@@ -333,4 +341,25 @@ export async function refreshNkerp(env,now=new Date(),fetcher=fetch){
   return{error:error.message};
  }
 }
-export default {fetch(request,env){return respond(request,env);},scheduled(controller,env,ctx){ctx.waitUntil(refreshNkerp(env,new Date(controller.scheduledTime)));}};
+// Meal plan status for Settings: the feed link, when it was last read, and a failed read.
+async function mealPlanStatus(db){return{source:await getSetting(db,'mealPlanSource',null),read:await getSetting(db,'mealPlan',null),error:await getSetting(db,'mealPlanError',null)};}
+// Every ten minutes (its own cron, so it never shares an invocation's CPU with the NKERP read): read the thaal count's
+// meal plan feed (read-only) and keep one plan per tour ID in meal_plans (src/meal-plan.js). Only changed plans are
+// written. A failed read keeps the plans of the last good read and shows in Settings.
+export async function refreshMealPlan(env,now=new Date(),fetcher=fetch){
+ if(!env.DB)return{skipped:true};
+ const db=env.DB.withSession?env.DB.withSession('first-primary'):env.DB,stamp=now.toISOString();
+ const source=await getSetting(db,'mealPlanSource',null);if(!source?.url)return{skipped:true};
+ try{
+  const feed=plansFromFeed(await readFeed(source.url,fetcher)),{upserts,removed}=planChanges(await all(db,'SELECT tour_id,plan FROM meal_plans'),feed.plans);
+  await db.batch([...(upserts.length?[stmt(db,UPSERT_PLANS_SQL,JSON.stringify(upserts))]:[]),...(removed.length?[stmt(db,REMOVE_PLANS_SQL,JSON.stringify(removed))]:[]),
+   settingStmt(db,'mealPlan',{checkedAt:stamp,generatedAt:feed.generatedAt,from:feed.from,to:feed.to,tours:feed.tours,skipped:feed.skipped.slice(0,50)}),stmt(db,"DELETE FROM settings WHERE key='mealPlanError'")]);
+  return{tours:feed.tours,changed:upserts.length,removed:removed.length};
+ }catch(error){
+  console.error(JSON.stringify({message:'meal_plan_refresh_failed',error:String(error.message).slice(0,200)}));
+  await settingStmt(db,'mealPlanError',{at:stamp,message:String(error.message).slice(0,300)}).run().catch(()=>{});
+  return{error:String(error.message).slice(0,300)};
+ }
+}
+export const MEAL_PLAN_CRON='5-59/10 * * * *';
+export default {fetch(request,env){return respond(request,env);},scheduled(controller,env,ctx){const at=new Date(controller.scheduledTime);ctx.waitUntil(controller.cron===MEAL_PLAN_CRON?refreshMealPlan(env,at):refreshNkerp(env,at));}};

@@ -90,6 +90,8 @@ export async function drawLabels(doc, cards, settings, createQr) {
     // Each line is its caption and value. The tour ID is printed larger. The person's number within their stay is not
     // printed; the card number under the QR (see sticker.js) is.
     const lines = [['Tour: ', c.tour_id || '—', TOUR_SCALE], ['Office: ', c.office], ['Arrival: ', c.arrival], ['Departure: ', c.departure]];
+    // A group card (cards.party) is the tour's only card: scanning it counts the meal for every guest of the tour.
+    if (c.party) lines.push(['Group card: ', 'all PAX']);
     const inset = onDots(mm(2)), code = stickerCode(c.sticker_no, c.sticker_tour);
     doc.lineWidth(LINE).strokeColor(INK).rect(inset, inset, w - inset * 2, h - inset * 2).stroke();
     if (compact) {

@@ -10,8 +10,8 @@ import { hash } from '../cloudflare/crypto.js';
 const config={ADMIN_PASSWORD:'worker-admin-password-12345',SYNC_TOKEN:'synthetic-worker-sync-token-1234567890'};
 // Split a migration into statements; trigger bodies keep their inner semicolons because their lines are indented.
 const statements=file=>readFileSync(`cloudflare/migrations/${file}`,'utf8').replace(/^--.*$/gm,'').trim().split(/;\s*\n(?=(?:CREATE|PRAGMA|DROP|INSERT|ALTER|UPDATE))/).map(s=>s.trim()).filter(Boolean);
-const MIGRATIONS=['0001_initial.sql','0002_optional_tour_id_its_safari.sql','0003_safari_print_log.sql','0004_query_cost_and_daily_counts.sql','0005_extensions_offline_scans.sql','0006_scanner_gates.sql','0007_shared_tour_id.sql','0008_card_numbers.sql','0009_tour_number_entry.sql'];
-const compiled=await build({stdin:{contents:`import {respond,refreshNkerp} from './cloudflare/worker.js';export default {fetch(request,env){return respond(request,env,()=>new Date(request.headers.get('X-Test-Time')||'2026-10-21T04:00:00Z'));},scheduled(controller,env,ctx){ctx.waitUntil(refreshNkerp(env,new Date(controller.scheduledTime)));}}`,resolveDir:process.cwd()},bundle:true,write:false,format:'esm',platform:'browser'});
+const MIGRATIONS=['0001_initial.sql','0002_optional_tour_id_its_safari.sql','0003_safari_print_log.sql','0004_query_cost_and_daily_counts.sql','0005_extensions_offline_scans.sql','0006_scanner_gates.sql','0007_shared_tour_id.sql','0008_card_numbers.sql','0009_tour_number_entry.sql','0010_meal_plan_group_cards.sql'];
+const compiled=await build({stdin:{contents:`import worker,{respond} from './cloudflare/worker.js';export default {fetch(request,env){return respond(request,env,()=>new Date(request.headers.get('X-Test-Time')||'2026-10-21T04:00:00Z'));},scheduled:worker.scheduled}`,resolveDir:process.cwd()},bundle:true,write:false,format:'esm',platform:'browser'});
 async function fixture(overrides={},migrations=MIGRATIONS,outboundService=undefined){
  const credentials={...config,...overrides};
  const mf=new Miniflare(convertV4MiniflareOptions({modules:true,script:compiled.outputFiles[0].text,compatibilityDate:'2026-10-20',d1Databases:['DB'],bindings:credentials,...(outboundService?{outboundService}:{})}));
@@ -421,7 +421,7 @@ test('Cloudflare: large history keeps scan and summary costs bounded; tour reads
   [{person_id:'large-p2478',by_tour:1},{person_id:'large-p2479',by_tour:0}]);
  // The next poll carries the guest's own meal as new, and today's tour-number meals in full, read through their index.
  const after=await offlineData(q,new URL(`https://x/?cards=${full.cardCursor}&admissions=${full.admissionCursor}&date=2026-10-21`),{date:'2026-10-21'},'base64');
- assert.deepEqual([after.admissions,after.tourAdmissions],[[['large-p2479','lunch']],[['large-p2478','lunch']]]);
+ assert.deepEqual([after.admissions,after.tourAdmissions],[[['large-p2479','lunch',null]],[['large-p2478','lunch',null]]]);
  const tourPollReads=reads.splice(0).reduce((a,b)=>a+b,0);assert.ok(tourPollReads<20,String(tourPollReads));
  // Public status checks are safe even if the database binding would throw on any I/O.
  const {respond}=await import('../cloudflare/worker.js');
@@ -438,7 +438,7 @@ test('Cloudflare: migration backfills legacy scans without altering logs or meal
  for(const file of MIGRATIONS.slice(3))await f.db.batch(statements(file).map(sql=>f.db.prepare(sql)));
  // 0005 only adds the offline flag, which is 0 for every earlier scan; 0006 adds the scanner, 0008 the typed card
  // number and 0009 the tour-number mark, all NULL for earlier scans.
- assert.deepEqual((await f.db.prepare('SELECT * FROM scan_logs').all()).results,before.map(r=>({...r,offline:0,gate:null,typed_code:null,by_tour:null})));
+ assert.deepEqual((await f.db.prepare('SELECT * FROM scan_logs').all()).results,before.map(r=>({...r,offline:0,gate:null,typed_code:null,by_tour:null,guests:null})));
  const counts=(await f.call('/summary?date=2026-10-20')).data;
  const {gates,...totals}=counts;
  assert.deepEqual(totals,{date:'2026-10-20',breakfast:0,lunch:0,dinner:0,other:2,scans:2});
@@ -506,7 +506,7 @@ test('Cloudflare: cards are numbered when printed and a typed number is checked 
  assert.equal((await typed('041')).data.reason,'unknown_number');assert.equal((await typed('x')).status,400);
  // Gate phones get each card's number for checking offline.
  const list=(await f.call('/scanner/data',undefined,'scanner')).data;
- assert.deepEqual(list.cards.map(c=>c.slice(5)).sort(),[[1,'1'],[2,'1'],[3,'1']]);
+ assert.deepEqual(list.cards.map(c=>c.slice(5,7)).sort(),[[1,'1'],[2,'1'],[3,'1']]);
  // Two computers printing for the same tour at the same moment never print the same number: a job that would is
  // refused as a whole (409) and prints correctly when tried again.
  const stays=[];for(let n=0;n<4;n++)stays.push(await f.tour(3,{office:'',arrival:'2026-10-23'}));
@@ -760,5 +760,175 @@ test('Cloudflare: a late arrival moved off the next day’s Pehli eats dinner on
  // The phone only ever talked to the app; NKERP was read by the server job alone.
  assert.ok(phoneRequests.length>0&&phoneRequests.every(u=>u.startsWith('https://mawayid.test/')),phoneRequests.find(u=>!u.startsWith('https://mawayid.test/')));
  assert.ok(!phoneRequests.some(u=>/najafkarbala|NKERP/i.test(u)));assert.ok(nkerpCalls.length>0);
+ }finally{dom?.window.close();await f.close();}
+});
+
+// The thaal count's meal plan feed (src/meal-plan.js), as published for Karbala, with synthetic tours.
+const mealFeed=tours=>({site:'karbala',generated_at:'2026-12-01T09:00:00+03:00',from:'2026-11-29',to:'2026-12-31',format:'mawaid-meal-plan/1',meals:{B:'Breakfast',L:'Lunch',D:'Dinner'},timezone:'Asia/Baghdad',meal_times:{},
+ tours:tours.map(([tour_id,pax,periods])=>({tour_id,nkerp:`NKERP/TOUR/2026/${tour_id.slice(3)}`,office:'Feed office',pax,here_before:false,first_meal:periods[0][0],last_meal:periods.at(-1)[1],
+  periods:periods.map(([from,to,p])=>({from,to,pax:p}))}))});
+const at=(date,meal)=>({date,meal});
+// Karbala is UTC+3: breakfast until 12:15 pm (09:15Z), lunch until 6:30 pm (15:30Z), then dinner.
+const MEAL_TIME={breakfast:'06:00:00Z',lunch:'10:00:00Z',dinner:'16:00:00Z'};
+test('Cloudflare: the thaal count meal plan admits only inside each tour\'s periods, up to the period PAX',async()=>{
+ // 26/5001: lunch 1 Dec to dinner 2 Dec for 3, a Najaf trip on 3 Dec, then breakfast 4 Dec to lunch 5 Dec for 2.
+ let feed=mealFeed([['26/5001',3,[[at('2026-12-01','L'),at('2026-12-02','D'),3],[at('2026-12-04','B'),at('2026-12-05','L'),2]]]]),requests=[];
+ const outbound=async request=>{requests.push(request.url);return typeof feed==='string'?new Response(feed,{status:200}):Response.json(feed);};
+ const f=await fixture({},MIGRATIONS,outbound);try{
+ const when=(date,meal)=>f.setTime(`${date}T${MEAL_TIME[meal]}`);
+ const planned=await f.tour(3,{tour_id:'26/5001',arrival:'2026-12-01',departure:'2026-12-05'});
+ const free=await f.tour(2,{tour_id:'26/5003',arrival:'2026-12-01',departure:'2026-12-05'});
+ const cards=(await f.issue(planned.id)).cards,other=(await f.issue(free.id)).cards;
+ // No feed link yet: the meal plan is off and the stay dates decide, with breakfast open to all.
+ when('2026-12-01','breakfast');assert.equal((await f.scan(cards[0].token)).data.reason,'admitted');
+ const url='https://script.google.com/macros/s/test/exec?feed=abc&site=karbala';
+ assert.equal((await f.call('/settings',{mealPlan:{url:'http://insecure.example/feed'}})).status,400);
+ assert.equal((await f.call('/settings',{mealPlan:{url}})).status,200);
+ const read=await f.call('/meal-plan/refresh',{});assert.equal(read.status,200,JSON.stringify(read.data));assert.deepEqual(read.data,{tours:1,changed:1,removed:0});
+ assert.deepEqual(requests,[url]);
+ const status=(await f.call('/settings')).data.mealPlan;
+ assert.deepEqual([status.source.url,status.read.tours,status.read.from,status.read.to,status.error],[url,1,'2026-11-29','2026-12-31',null]);
+ // The stored plan: the feed window, first and last meal slots, and each period as [from slot, to slot, PAX].
+ assert.deepEqual(JSON.parse((await f.db.prepare("SELECT plan FROM meal_plans WHERE tour_id='26/5001'").first()).plan),
+  {f:'2026-11-29',t:'2026-12-31',a:'2026-12-012',z:'2026-12-052',p:[['2026-12-012','2026-12-023',3],['2026-12-041','2026-12-052',2]]});
+ // Breakfast on 1 December is before the tour's first meal (lunch), so it is red now, even at breakfast.
+ when('2026-12-01','breakfast');let r=await f.scan(cards[1].token);
+ assert.deepEqual([r.data.reason,r.data.status,r.data.message],['before_first_meal','red','Before first meal — this tour’s meals have not started']);
+ // The tour with no plan keeps the stay dates; its breakfast is still open to all.
+ assert.equal((await f.scan(other[0].token)).data.reason,'admitted');
+ when('2026-12-01','lunch');for(const c of cards)assert.equal((await f.scan(c.token)).data.reason,'admitted');
+ assert.equal((await f.scan(cards[0].token)).data.reason,'already_scanned');
+ // The Najaf trip is a gap: not counted for any meal that day.
+ when('2026-12-03','lunch');r=await f.scan(cards[0].token);assert.deepEqual([r.data.reason,r.data.status],['away_for_meal','red']);
+ when('2026-12-03','breakfast');assert.equal((await f.scan(cards[0].token)).data.reason,'away_for_meal');
+ // From 4 December the period's PAX is 2: the third guest is turned away once two have eaten.
+ when('2026-12-04','lunch');assert.equal((await f.scan(cards[2].token)).data.reason,'admitted');assert.equal((await f.scan(cards[0].token)).data.reason,'admitted');
+ r=await f.scan(cards[1].token);assert.deepEqual([r.data.reason,r.data.message],['meal_pax_full','Every guest counted for this meal has already eaten']);
+ // Cards added later under the same tour ID count against the same PAX.
+ const extra=await f.tour(1,{tour_id:'26/5001',office:'',arrival:'2026-12-04',departure:'2026-12-05'});assert.equal(extra.shared,true);
+ const extraCard=(await f.issue(extra.id)).cards[0];assert.equal((await f.scan(extraCard.token)).data.reason,'meal_pax_full');
+ when('2026-12-04','dinner');assert.equal((await f.scan(extraCard.token)).data.reason,'admitted');
+ // The last meal is lunch on 5 December: dinner is red, as is any later day, even within the stay dates.
+ when('2026-12-05','dinner');r=await f.scan(cards[0].token);assert.deepEqual([r.data.reason,r.data.message],['after_last_meal','After last meal — this tour’s meals have ended']);
+ // The gate phones get each stay's plan and a number shared by the stays of its tour ID, never the tour ID.
+ const phone=(await f.call('/scanner/data',undefined,'scanner')).data,rows=new Map(phone.tours.map(t=>[t[0],t]));
+ assert.deepEqual(rows.get(planned.id).slice(6),[{f:'2026-11-29',t:'2026-12-31',a:'2026-12-012',z:'2026-12-052',p:[['2026-12-012','2026-12-023',3],['2026-12-041','2026-12-052',2]]},1]);
+ assert.equal(rows.get(extra.id)[7],1);assert.deepEqual(rows.get(free.id).slice(6),[null,null]);assert.ok(!JSON.stringify(phone).includes('26/5001'));
+ // A failed read keeps the last good plans and shows in Settings; the cron reads the feed five minutes after NKERP.
+ feed='<html>Sign in</html>';const worker=await f.mf.getWorker();
+ await worker.scheduled({scheduledTime:new Date('2026-12-05T16:05:00Z'),cron:'5-59/10 * * * *'});
+ assert.match((await f.call('/settings')).data.mealPlan.error.message,/did not answer with JSON/);
+ assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM meal_plans').first()).n,1);
+ // An NKERP tick never reads the feed.
+ const before=requests.length;await worker.scheduled({scheduledTime:new Date('2026-12-05T16:10:00Z'),cron:'*/10 * * * *'});assert.equal(requests.length,before);
+ // The next good read clears the error; a tour that leaves the feed returns to its stay dates.
+ feed=mealFeed([['26/9999',1,[[at('2026-12-01','B'),at('2026-12-02','D'),1]]]]);
+ await worker.scheduled({scheduledTime:new Date('2026-12-05T16:15:00Z'),cron:'5-59/10 * * * *'});
+ assert.equal((await f.call('/settings')).data.mealPlan.error,null);
+ assert.deepEqual((await f.db.prepare('SELECT tour_id FROM meal_plans').all()).results,[{tour_id:'26/9999'}]);
+ assert.equal((await f.scan(cards[1].token)).data.reason,'admitted');
+ // Clearing the link turns the meal plan off.
+ assert.equal((await f.call('/settings',{mealPlan:{url:''}})).status,200);assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM meal_plans').first()).n,0);
+ }finally{await f.close();}
+});
+test('Cloudflare: KUN HR and Amatullah Aai tours print one group card, and one scan counts the whole tour',async()=>{
+ const feed=mealFeed([['26/5002',4,[[at('2026-12-01','B'),at('2026-12-03','D'),4]]]]);
+ const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));try{
+ f.setTime('2026-12-01T05:00:00Z');
+ const kun=await f.tour(5,{tour_id:'26/5002',office:'KUN HR',arrival:'2026-12-01',departure:'2026-12-03'});
+ const aai=await f.tour(6,{tour_id:'26/5004',office:'Amatullah Aai',arrival:'2026-12-01',departure:'2026-12-03'});
+ const usual=await f.tour(2,{tour_id:'26/5005',office:'FH Mumbai',arrival:'2026-12-01',departure:'2026-12-03'});
+ const listed=async()=>new Map((await f.call('/tours?arrival=2026-12-01')).data.map(t=>[t.tour_id,t]));
+ let rows=await listed();assert.deepEqual(['26/5002','26/5004','26/5005'].map(id=>[rows.get(id).group_card,rows.get(id).issued]),[[1,0],[1,0],[0,0]]);
+ const job=await f.issue(kun.id);
+ assert.deepEqual(job.cards.map(c=>[c.person_no,c.party,c.sticker_no]),[[1,1,1]]);assert.equal(job.remaining,0);
+ // Printed as one card, the stay counts as fully printed; printing again finds nothing to print.
+ rows=await listed();assert.deepEqual([rows.get('26/5002').group_card,rows.get('26/5002').issued],[1,5]);
+ assert.equal((await f.call('/labels',{tourIds:[kun.id],requestKey:randomUUID()})).status,400);
+ const both=await f.call('/labels',{tourIds:[aai.id,usual.id],requestKey:randomUUID()});assert.equal(both.status,201);
+ assert.deepEqual(both.data.cards.map(c=>[c.tour_id,c.party??null]),[['26/5004',1],['26/5005',null],['26/5005',null]]);
+ const aaiCard=both.data.cards[0],usualCards=both.data.cards.slice(1);
+ // With a meal plan, one scan counts the period's PAX (4); without one, the stay's PAX (6).
+ assert.equal((await f.call('/settings',{mealPlan:{url:'https://feed.example/exec'}})).status,200);assert.equal((await f.call('/meal-plan/refresh',{})).status,200);
+ f.setTime('2026-12-01T10:00:00Z');
+ let r=await f.scan(job.cards[0].token);
+ assert.deepEqual([r.data.reason,r.data.status,r.data.guests,r.data.message],['admitted','green',4,'Welcome — group card: 4 meals counted for the tour']);
+ r=await f.scan(job.cards[0].token);assert.deepEqual([r.data.reason,r.data.guests],['already_scanned',null]);
+ r=await f.scan(aaiCard.token);assert.deepEqual([r.data.reason,r.data.guests],['admitted',6]);
+ for(const c of usualCards)assert.equal((await f.scan(c.token)).data.reason,'admitted');
+ // Every count shows the whole tour: daily totals, the men's / women's split, By tour and the scan log totals.
+ const summary=(await f.call('/summary?date=2026-12-01')).data;assert.deepEqual([summary.lunch,summary.scans,summary.gates.none.lunch],[12,12,12]);
+ const report=new Map((await f.call('/summary/tours?date=2026-12-01')).data.map(t=>[t.tour_id,t.lunch]));
+ assert.deepEqual(['26/5002','26/5004','26/5005'].map(id=>report.get(id)),[4,6,2]);
+ assert.equal((await f.call('/logs/gates?date=2026-12-01')).data.none.admitted,12);
+ assert.deepEqual((await f.call('/logs?date=2026-12-01')).data.filter(s=>s.reason==='admitted').map(s=>s.guests).sort(),[4,6,null,null].sort());
+ // Typing the group card's number counts the tour too; at dinner the tour number alone does as well.
+ f.setTime('2026-12-01T16:00:00Z');
+ r=await f.call('/scan',{number:'015002',requestKey:randomUUID()},'scanner');assert.deepEqual([r.data.reason,r.data.guests],['admitted',4]);
+ r=await f.call('/scan',{number:'5004',requestKey:randomUUID()},'scanner');assert.deepEqual([r.data.reason,r.data.guests,r.data.by_tour],['admitted',6,1]);
+ r=await f.scan(aaiCard.token);assert.equal(r.data.reason,'already_scanned');
+ assert.equal((await f.call('/summary?date=2026-12-01')).data.dinner,10);
+ // The gate phones know which card is a group card, and how many meals each group meal counted.
+ const phone=(await f.call('/scanner/data',undefined,'scanner')).data;
+ assert.deepEqual(phone.cards.filter(c=>c[7]===1).length,2);
+ assert.deepEqual(phone.admissions.filter(a=>a[2]).map(a=>[a[1],a[2]]).sort(),[['dinner',4],['lunch',4],['lunch',6]]);
+ assert.deepEqual(phone.tourAdmissions.map(a=>[a[1],a[2]]),[['dinner',6]]);
+ // A raised PAX needs no new card: the group card counts the stay's PAX as it is now.
+ await f.db.prepare('UPDATE tours SET pax=8 WHERE id=?').bind(aai.id).run();
+ rows=await listed();assert.equal(rows.get('26/5004').issued,8);
+ f.setTime('2026-12-02T10:00:00Z');assert.equal((await f.scan(aaiCard.token)).data.guests,8);
+ }finally{await f.close();}
+});
+test('Cloudflare: an offline gate phone applies the meal plan and group cards from its own copy',async()=>{
+ const feed=mealFeed([['26/5001',3,[[at('2026-12-01','L'),at('2026-12-02','D'),3],[at('2026-12-04','B'),at('2026-12-05','L'),2]]],['26/5002',4,[[at('2026-12-01','B'),at('2026-12-05','D'),4]]]]);
+ const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));let dom;try{
+ let now='2026-12-03T10:00:00Z';const setNow=value=>{now=value;f.setTime(value);};setNow(now);
+ const planned=await f.tour(3,{tour_id:'26/5001',arrival:'2026-12-01',departure:'2026-12-05'}),group=await f.tour(5,{tour_id:'26/5002',office:'KUN HR',arrival:'2026-12-01',departure:'2026-12-05'});
+ const cards=(await f.issue(planned.id)).cards,groupCard=(await f.issue(group.id)).cards[0];
+ assert.equal((await f.call('/settings',{mealPlan:{url:'https://feed.example/exec'}})).status,200);assert.equal((await f.call('/meal-plan/refresh',{})).status,200);
+ const html=readFileSync('public/index.html','utf8'),js=readFileSync('public/app.js','utf8');let offline=false;
+ dom=new JSDOM(html,{url:'https://mawayid.test/scanner',runScripts:'outside-only',pretendToBeVisual:true});
+ const w=dom.window,d=w.document;
+ w.Date=class extends Date{constructor(...args){super(...(args.length?args:[now]));}};
+ Object.defineProperty(w.crypto,'subtle',{value:globalThis.crypto.subtle});w.TextEncoder=TextEncoder;
+ w.fetch=async(url,options={})=>{
+  const target=new URL(url,w.location.href);if(offline)throw new TypeError('Failed to fetch');
+  if(options.method==='HEAD')return{ok:false,status:404,headers:{get:()=>null}};
+  const res=await f.mf.dispatchFetch(target.href,{method:options.method||'GET',headers:{...(options.headers||{}),'X-Test-Time':now},body:options.body});
+  const body=await res.text();return{ok:res.ok,status:res.status,json:async()=>JSON.parse(body)};
+ };
+ w.HTMLDialogElement.prototype.showModal=function(){};w.eval(js);
+ const waitFor=async(fn,what)=>{for(let n=0;n<300;n++){if(fn())return;await new Promise(r=>setTimeout(r,10));}throw new Error(`timed out: ${typeof what==='function'?what():what}`);};
+ const copy=()=>JSON.parse(w.localStorage.getItem('mawaidScannerData')||'null'),shown=()=>d.querySelector('#scanResult');
+ await waitFor(()=>copy()?.tours?.[planned.id],'first download');
+ assert.equal(copy().v,3);assert.equal(copy().tours[planned.id][5].z,'2026-12-052');assert.equal(copy().cards[Object.keys(copy().cards).find(h=>copy().cards[h][0]===groupCard.person_id)][6],1);
+ const check=async value=>{
+  shown().className='scan-result';d.querySelector('#manualCode').value=value;d.querySelector('#manualScan').dispatchEvent(new w.Event('submit',{cancelable:true}));
+  await waitFor(()=>/green|red/.test(shown().className),()=>`scan result for ${value}: "${shown().className}" ${shown().textContent}`);const result=[shown().className.includes('green')?'green':'red',shown().textContent];
+  await new Promise(r=>setTimeout(r,1900));return result;
+ };
+ // 3 December is the Najaf trip: red, offline as online.
+ offline=true;let [color,text]=await check(`MW1:${cards[0].token}`);
+ assert.equal(color,'red');assert.match(text,/away from Karbala.*Checked offline/);
+ // 4 December lunch: the period's PAX is 2, so the third guest is turned away from the phone's own count.
+ // (A USB scanner's repeat of the same code within 3 s is ignored, so the same guest comes back later.)
+ setNow('2026-12-04T10:00:00Z');await new Promise(r=>setTimeout(r,3100));
+ for(const [card,want] of [[cards[0],'green'],[cards[1],'green'],[cards[2],'red']]){[color,text]=await check(`MW1:${card.token}`);assert.equal(color,want,text);}
+ assert.match(text,/Every guest counted for this meal has already eaten/);
+ // The group card counts the tour's whole PAX for the meal.
+ [color,text]=await check(`MW1:${groupCard.token}`);assert.equal(color,'green');assert.match(text,/group card: 4 meals counted.*Group card/);
+ // This phone's count for the meal adds the group card's meals.
+ assert.deepEqual(JSON.parse(w.localStorage.getItem('mawaidPhoneTally')),{key:'2026-12-04|lunch|men',green:6,red:1});
+ // Back online, the phone sends its scans (offline scans are accepted for two days).
+ const flush=async()=>{offline=false;d.dispatchEvent(new w.Event('visibilitychange'));await waitFor(()=>JSON.parse(w.localStorage.getItem('mawaidScanQueue')).length===0,'offline scans sent');};
+ await flush();
+ // After the last meal (lunch on 5 December), dinner is red.
+ setNow('2026-12-05T16:00:00Z');await new Promise(r=>setTimeout(r,3100));offline=true;
+ [color,text]=await check(`MW1:${cards[0].token}`);assert.equal(color,'red');assert.match(text,/After last meal/);
+ // The server records the same results; it names the reason the phone showed red.
+ await flush();
+ const logs=(await f.db.prepare('SELECT person_no,date,meal,reason,guests FROM scan_logs ORDER BY id').all()).results.map(r=>[r.person_no,r.date,r.meal,r.reason,r.guests]);
+ assert.deepEqual(logs,[[1,'2026-12-03','lunch','away_for_meal',null],[1,'2026-12-04','lunch','admitted',null],[2,'2026-12-04','lunch','admitted',null],
+  [3,'2026-12-04','lunch','meal_pax_full',null],[1,'2026-12-04','lunch','admitted',4],[1,'2026-12-05','dinner','after_last_meal',null]]);
  }finally{dom?.window.close();await f.close();}
 });

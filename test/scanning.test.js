@@ -56,14 +56,14 @@ test('gate phones download current cards once, then only what changed',async()=>
  const full=(await f.scanner.get('/api/scanner/data').expect(200)).body;
  assert.equal(full.full,true);assert.equal(full.hash,'hex');assert.equal(full.meal,'breakfast');
  assert.deepEqual(full.cards.map(c=>c[0]).sort(),cards.map(c=>hex(c.token)).sort());
- assert.deepEqual(full.tours,[[t.id,'2026-10-21','2026-10-23',2,1,[['2026-10-21','2026-10-23']]]]);assert.ok(!JSON.stringify(full).includes('FH Kuwait'),'no office names');
+ assert.deepEqual(full.tours,[[t.id,'2026-10-21','2026-10-23',2,1,[['2026-10-21','2026-10-23']],null,null]]);assert.ok(!JSON.stringify(full).includes('FH Kuwait'),'no office names');
  await scan(f,cards[0].token);
  const next=replaceCard(f,cards[0]);
  const poll=(await f.scanner.get(`/api/scanner/data?cards=${full.cardCursor}&admissions=${full.admissionCursor}&date=${full.date}`).expect(200)).body;
  assert.equal(poll.full,false);assert.equal(poll.tours,undefined);
  // Each card also carries the card number printed under its QR: sticker number 1 of tour 26/3205.
- assert.deepEqual(poll.cards,[[hex(next.token),cards[0].person_id,t.id,1,0,1,'3205']]);
- assert.deepEqual(poll.admissions,[[cards[0].person_id,'breakfast']]);
+ assert.deepEqual(poll.cards,[[hex(next.token),cards[0].person_id,t.id,1,0,1,'3205',0]]);
+ assert.deepEqual(poll.admissions,[[cards[0].person_id,'breakfast',null]]);
  const quiet=(await f.scanner.get(`/api/scanner/data?cards=${poll.cardCursor}&admissions=${poll.admissionCursor}&date=${poll.date}&tours=1`).expect(200)).body;
  assert.deepEqual([quiet.cards,quiet.admissions,quiet.tours.length],[[],[],1]);
  // A new day restarts the meal list.

@@ -58,7 +58,14 @@ export const tourIdSql = p => `COALESCE(${p}tour_id,${p}shared_tour_id)`;
 // any dates), the new stay keeps the ID in shared_tour_id: guests only choose PAX and dates, and the one-stay-per-ID
 // rule and the Sheet sync never see it. This finds that tour, the current one first, for its office. Param: tour ID.
 export const EXISTING_TOUR_SQL = 'SELECT office FROM tours WHERE tour_id=?1 OR shared_tour_id=?1 ORDER BY active DESC,arrival DESC LIMIT 1';
-export const MISSING_OFFICE = 'Enter the office name. It can be left blank only when the tour ID is already in the app.';
+// Group cards: these offices send one person (KUN HR) or their group leader (Amatullah Aai) to scan for the whole tour,
+// so a stay of theirs prints one sticker instead of one per guest, and scanning it counts the meal for every guest.
+// Matched in the office name, ignoring case. Only a stay with nothing printed yet becomes a group stay: tours printed
+// before keep their own cards.
+export const GROUP_OFFICES = ['kun hr', 'amatullah aai'];
+export const isGroupOffice = office => { const name = String(office ?? '').toLowerCase().replace(/\s+/g, ' '); return GROUP_OFFICES.some(g => name.includes(g)); };
+export const groupOfficeSql = p => `(${GROUP_OFFICES.map(g => `instr(lower(${p}office),'${g}')>0`).join(' OR ')})`;
+export const MISSING_OFFICE ='Enter the office name. It can be left blank only when the tour ID is already in the app.';
 // Safari (takeaway) cards have no QR code, and every field is optional.
 export function validateSafari(input) {
   const blank = value => value === undefined || value === null || value === '';
