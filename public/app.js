@@ -641,10 +641,15 @@ async function checkOffline(entry,now){
     const as=today?servedAs(d,person,service.meal):null,moveTo=as==='tour'?freeGuest(d,card[5],service.date,service.meal,person):null,served=as&&!moveTo;
     Object.assign(result,{person_id:person,person_no:no});if(moveTo)result.moveTo=moveTo[0];
     const first=d.served[key]||d.tourServed?.[key];if(served&&typeof first==='string')result.firstScannedAt=first;
-    // A tour with a meal plan (SCAN_SQL): green only inside one of its periods, while the tour's meals stay within the
-    // period's PAX. A group card counts the rest of that PAX, or the stay's PAX when there is no plan.
-    const planned=planCheck(plan,service.date,service.meal),counted=planned?.pax&&today?countedFor(d,group,service.meal):0;
-    if(party)result.guests=planned?Math.max(0,(planned.pax||0)-counted):pax;
+    // As on the server (tourHereSql), a stay whose dates are wrong does not turn the guest away while the tour is in Karbala.
+    const date=service.date,inKarbala=here.some(([from,to])=>from<=date&&date<=to);
+    // A meal plan (SCAN_SQL) never takes away what the sticker allows: a card whose stay covers today, within its PAX,
+    // keeps the stay rules. For any other card of a tour with a plan: green only inside one of its periods, while the
+    // tour's meals stay within the period's PAX. A group card counts the rest of that PAX (at least 1), or the stay's PAX
+    // outside the plan's periods.
+    const stayOk=((active&&date>=arrival&&date<=departure)||inKarbala)&&no<=pax;
+    const inPlan=planCheck(plan,date,service.meal),counted=inPlan?.pax&&today?countedFor(d,group,service.meal):0,planned=stayOk?null:inPlan;
+    if(party)result.guests=inPlan?.pax?Math.max(1,inPlan.pax-counted):pax;
     if(breakfast){
       if(planned?.reason)return planned.reason;
       if(served)return 'breakfast_repeat';
@@ -656,8 +661,6 @@ async function checkOffline(entry,now){
       if(served)return 'already_scanned';
       return counted>=planned.pax?'meal_pax_full':'admitted';
     }
-    // As on the server (tourHereSql), a stay whose dates are wrong does not turn the guest away while the tour is in Karbala.
-    const date=service.date,inKarbala=here.some(([from,to])=>from<=date&&date<=to);
     if((!active||date<arrival||date>departure)&&!inKarbala)return !active?'inactive_tour':date<arrival?'before_arrival':'after_departure';
     if(revoked)return 'replaced_card';
     if(no>pax)return 'over_capacity';if(!service.meal)return 'outside_meal_time';

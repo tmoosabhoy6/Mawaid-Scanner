@@ -24,7 +24,6 @@ const TOUR_STAYING = 'EXISTS(SELECT 1 FROM people p3 CROSS JOIN tours t3 ON t3.i
 // the service date. Evaluated only for a card that would otherwise be turned away for its dates.
 export const tourHereSql = (key, date) => `EXISTS(SELECT 1 FROM tours t4 WHERE (t4.tour_id=${key} OR t4.shared_tour_id=${key})
  AND t4.active=1 AND t4.arrival<=${date} AND t4.departure>=${date})`;
-const HERE = tourHereSql('COALESCE(t.tour_id,t.shared_tour_id)', '?2');
 // Executed as a single statement; admission and daily counters commit with the log.
 // ?6 marks a scan checked on a phone without a connection and sent later; ?7 says that phone showed red,
 // so the guest was turned away and no meal is recorded even if the card was otherwise valid.
@@ -38,14 +37,20 @@ const HERE = tourHereSql('COALESCE(t.tour_id,t.shared_tour_id)', '?2');
 // tour who has not had this meal (freeGuestSql), chosen in this same statement so two gates never pick the same guest.
 // When none is left the scan is red with tour_full (green breakfast_repeat at breakfast). by_tour marks the scan when
 // the tour is staying; a tour number nobody is staying under is simply an unknown number.
-// With a meal plan from the thaal count (src/meal-plan.js; m is the plan of the card's tour ID), the plan replaces the
-// stay dates, the tour-is-here rule and the person's PAX check, at breakfast too: the card is green only when the date and
-// meal fall inside one of the tour's periods, and only while the meals counted for the tour ID stay below that period's
-// PAX. A tour with no plan keeps the rules above.
+// A meal plan from the thaal count (src/meal-plan.js; m is the plan of the card's tour ID) can only add to what the
+// card's sticker allows, never take away. A card whose own stay (or another active stay of its tour ID, HERE) covers
+// the date, and whose person is within the stay's PAX, keeps the stay rules above whatever the plan says (STAY_OK).
+// Only for any other card does the plan decide, at breakfast too: green when the date and meal fall inside one of the
+// tour's periods while the meals counted for the tour ID stay below that period's PAX, otherwise red with the plan's
+// reason. Live, 3 December 2026, the feed ended 26/4113 at breakfast while its stay and sticker ran to 5 December, and
+// its guests were turned away at lunch; on 2 December the feed's PAX of 5 turned away two of 26/3790's seven printed
+// guests at dinner. A tour with no plan keeps the rules above.
 // A group card (c.party, see GROUP_OFFICES in rules.js) counts the meal for the whole tour: guests is the period's PAX
-// less the meals already counted for the tour, or the stay's PAX when there is no plan. guests is kept only on an
-// admitted scan; the admission and daily counters carry it (migration 0010).
-const TID = 'COALESCE(t.tour_id,t.shared_tour_id)', PLAN = PLAN_SQL.on, PERIOD = PLAN_SQL.pax, COUNTED = PLAN_SQL.counted(TID);
+// less the meals already counted for the tour (at least 1), or the stay's PAX outside the plan's periods. guests is kept
+// only on an admitted scan; the admission and daily counters carry it (migration 0010).
+const HERE = tourHereSql('COALESCE(t.tour_id,t.shared_tour_id)', '?2');
+export const STAY_OK = `(((t.active=1 AND ?2>=t.arrival AND ?2<=t.departure) OR ${HERE}) AND p.person_no<=t.pax)`;
+const TID = 'COALESCE(t.tour_id,t.shared_tour_id)', PLAN = `(${PLAN_SQL.on} AND NOT ${STAY_OK})`, PERIOD = PLAN_SQL.pax, COUNTED = PLAN_SQL.counted(TID);
 export const SCAN_SQL = `INSERT INTO scan_logs(request_key,card_id,person_id,tour_id,person_no,date,meal,reason,scanned_at,offline,gate,typed_code,by_tour,guests)
  SELECT ?1,card_id,person_id,stay,person_no,?2,?5,reason,?3,?6,?8,?9,by_tour,CASE WHEN reason='admitted' THEN guests END FROM (SELECT c.id AS card_id,p.id AS person_id,t.id AS stay,p.person_no,
  CASE WHEN c.id IS NULL THEN CASE WHEN ?11 IS NOT NULL AND ${TOUR_STAYING} THEN CASE WHEN ?5='breakfast' THEN 'breakfast_repeat' ELSE 'tour_full' END
@@ -66,7 +71,7 @@ export const SCAN_SQL = `INSERT INTO scan_logs(request_key,card_id,person_id,tou
  WHEN ${SERVED} AND NOT ${MOVABLE} THEN 'already_scanned'
  WHEN ?7=1 THEN 'offline_declined' ELSE 'admitted' END AS reason,
  CASE WHEN ?11 IS NOT NULL AND (c.id IS NOT NULL OR ${TOUR_STAYING}) THEN 1 END AS by_tour,
- CASE WHEN c.party=1 THEN CASE WHEN ${PLAN} THEN ${PERIOD}-${COUNTED} ELSE t.pax END END AS guests
+ CASE WHEN c.party=1 THEN CASE WHEN ${PLAN_SQL.on} AND ${PERIOD} IS NOT NULL THEN MAX(${PERIOD}-${COUNTED},1) ELSE t.pax END END AS guests
  FROM (SELECT 1) LEFT JOIN cards c ON c.token_hash=CASE WHEN ?11 IS NULL THEN ?4 ELSE (SELECT token_hash FROM (${freeGuestSql('?11', '?2', '?5')})) END
  LEFT JOIN people p ON p.id=c.person_id LEFT JOIN tours t ON t.id=p.tour_id LEFT JOIN meal_plans m ON m.tour_id=${TID})
  WHERE true ON CONFLICT(request_key) DO NOTHING RETURNING *`;

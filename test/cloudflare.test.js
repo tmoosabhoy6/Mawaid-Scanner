@@ -770,13 +770,14 @@ const mealFeed=tours=>({site:'karbala',generated_at:'2026-12-01T09:00:00+03:00',
 const at=(date,meal)=>({date,meal});
 // Karbala is UTC+3: breakfast until 12:15 pm (09:15Z), lunch until 6:30 pm (15:30Z), then dinner.
 const MEAL_TIME={breakfast:'06:00:00Z',lunch:'10:00:00Z',dinner:'16:00:00Z'};
-test('Cloudflare: the thaal count meal plan admits only inside each tour\'s periods, up to the period PAX',async()=>{
+test('Cloudflare: outside its stay, a card is admitted only inside its tour\'s meal plan periods, up to the period PAX',async()=>{
  // 26/5001: lunch 1 Dec to dinner 2 Dec for 3, a Najaf trip on 3 Dec, then breakfast 4 Dec to lunch 5 Dec for 2.
+ // Its stay is 2 December only, so on every other day the plan decides (it never overrides a stay that covers the day).
  let feed=mealFeed([['26/5001',3,[[at('2026-12-01','L'),at('2026-12-02','D'),3],[at('2026-12-04','B'),at('2026-12-05','L'),2]]]]),requests=[];
  const outbound=async request=>{requests.push(request.url);return typeof feed==='string'?new Response(feed,{status:200}):Response.json(feed);};
  const f=await fixture({},MIGRATIONS,outbound);try{
  const when=(date,meal)=>f.setTime(`${date}T${MEAL_TIME[meal]}`);
- const planned=await f.tour(3,{tour_id:'26/5001',arrival:'2026-12-01',departure:'2026-12-05'});
+ const planned=await f.tour(3,{tour_id:'26/5001',arrival:'2026-12-02',departure:'2026-12-02'});
  const free=await f.tour(2,{tour_id:'26/5003',arrival:'2026-12-01',departure:'2026-12-05'});
  const cards=(await f.issue(planned.id)).cards,other=(await f.issue(free.id)).cards;
  // No feed link yet: the meal plan is off and the stay dates decide, with breakfast open to all.
@@ -796,6 +797,7 @@ test('Cloudflare: the thaal count meal plan admits only inside each tour\'s peri
  assert.deepEqual([r.data.reason,r.data.status,r.data.message],['before_first_meal','red','Before first meal — this tour’s meals have not started']);
  // The tour with no plan keeps the stay dates; its breakfast is still open to all.
  assert.equal((await f.scan(other[0].token)).data.reason,'admitted');
+ // The plan adds meals outside the stay: lunch on 1 December is inside its first period.
  when('2026-12-01','lunch');for(const c of cards)assert.equal((await f.scan(c.token)).data.reason,'admitted');
  assert.equal((await f.scan(cards[0].token)).data.reason,'already_scanned');
  // The Najaf trip is a gap: not counted for any meal that day.
@@ -804,14 +806,15 @@ test('Cloudflare: the thaal count meal plan admits only inside each tour\'s peri
  // From 4 December the period's PAX is 2: the third guest is turned away once two have eaten.
  when('2026-12-04','lunch');assert.equal((await f.scan(cards[2].token)).data.reason,'admitted');assert.equal((await f.scan(cards[0].token)).data.reason,'admitted');
  r=await f.scan(cards[1].token);assert.deepEqual([r.data.reason,r.data.message],['meal_pax_full','Every guest counted for this meal has already eaten']);
- // Cards added later under the same tour ID count against the same PAX.
- const extra=await f.tour(1,{tour_id:'26/5001',office:'',arrival:'2026-12-04',departure:'2026-12-05'});assert.equal(extra.shared,true);
- const extraCard=(await f.issue(extra.id)).cards[0];assert.equal((await f.scan(extraCard.token)).data.reason,'meal_pax_full');
+ // A card whose own stay covers the day is never turned away by the plan's PAX: a stay added by hand under the tour ID
+ // for 4 December is admitted although the period's 2 have eaten.
+ const extra=await f.tour(1,{tour_id:'26/5001',office:'',arrival:'2026-12-04',departure:'2026-12-04'});assert.equal(extra.shared,true);
+ const extraCard=(await f.issue(extra.id)).cards[0];assert.equal((await f.scan(extraCard.token)).data.reason,'admitted');
  when('2026-12-04','dinner');assert.equal((await f.scan(extraCard.token)).data.reason,'admitted');
- // The last meal is lunch on 5 December: dinner is red, as is any later day, even within the stay dates.
+ // The last meal is lunch on 5 December: with no stay of the tour covering the day, dinner is red.
  when('2026-12-05','dinner');r=await f.scan(cards[0].token);assert.deepEqual([r.data.reason,r.data.message],['after_last_meal','After last meal — this tour’s meals have ended']);
  // The gate phones get each stay's plan and a number shared by the stays of its tour ID, never the tour ID.
- const phone=(await f.call('/scanner/data',undefined,'scanner')).data,rows=new Map(phone.tours.map(t=>[t[0],t]));
+ when('2026-12-02','lunch');const phone=(await f.call('/scanner/data',undefined,'scanner')).data,rows=new Map(phone.tours.map(t=>[t[0],t]));when('2026-12-05','dinner');
  assert.deepEqual(rows.get(planned.id).slice(6),[{f:'2026-11-29',t:'2026-12-31',a:'2026-12-012',z:'2026-12-052',p:[['2026-12-012','2026-12-023',3],['2026-12-041','2026-12-052',2]]},1]);
  assert.equal(rows.get(extra.id)[7],1);assert.deepEqual(rows.get(free.id).slice(6),[null,null]);assert.ok(!JSON.stringify(phone).includes('26/5001'));
  // A failed read keeps the last good plans and shows in Settings; the cron reads the feed five minutes after NKERP.
@@ -826,9 +829,35 @@ test('Cloudflare: the thaal count meal plan admits only inside each tour\'s peri
  await worker.scheduled({scheduledTime:new Date('2026-12-05T16:15:00Z'),cron:'5-59/10 * * * *'});
  assert.equal((await f.call('/settings')).data.mealPlan.error,null);
  assert.deepEqual((await f.db.prepare('SELECT tour_id FROM meal_plans').all()).results,[{tour_id:'26/9999'}]);
- assert.equal((await f.scan(cards[1].token)).data.reason,'admitted');
+ assert.equal((await f.scan(cards[1].token)).data.reason,'after_departure');when('2026-12-02','dinner');assert.equal((await f.scan(cards[1].token)).data.reason,'admitted');
  // Clearing the link turns the meal plan off.
  assert.equal((await f.call('/settings',{mealPlan:{url:''}})).status,200);assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM meal_plans').first()).n,0);
+ }finally{await f.close();}
+});
+// Live, 2–3 December 2026: the feed ended 26/4113 at breakfast on 3 December while its stay and sticker ran to
+// 5 December, so its guests were red at lunch; and the feed's PAX of 5 turned away two of 26/3790's seven printed guests.
+test('Cloudflare: the meal plan never turns away a card whose sticker covers the day',async()=>{
+ const feed=mealFeed([['26/4113',2,[[at('2026-12-01','L'),at('2026-12-03','B'),2]]],['26/3790',5,[[at('2026-12-01','B'),at('2026-12-03','B'),5]]]]);
+ const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));try{
+ const when=(date,meal)=>f.setTime(`${date}T${MEAL_TIME[meal]}`);when('2026-12-01','breakfast');
+ const ended=await f.tour(2,{tour_id:'26/4113',office:'Hakimi',arrival:'2026-12-01',departure:'2026-12-05'});
+ const fewer=await f.tour(7,{tour_id:'26/3790',office:'Hakimi',arrival:'2026-11-28',departure:'2026-12-03'});
+ const endedCards=(await f.issue(ended.id)).cards,fewerCards=(await f.issue(fewer.id)).cards;
+ assert.equal((await f.call('/settings',{mealPlan:{url:'https://feed.example/exec'}})).status,200);assert.equal((await f.call('/meal-plan/refresh',{})).status,200);
+ // After the plan's last meal, every day of the sticker stays green, and a repeat is still a repeat.
+ for(const [date,meal] of [['2026-12-03','lunch'],['2026-12-03','dinner'],['2026-12-04','breakfast'],['2026-12-04','lunch'],['2026-12-05','dinner']]){
+  when(date,meal);for(const c of endedCards){const r=await f.scan(c.token);assert.deepEqual([r.data.reason,r.data.status],['admitted','green'],`${date} ${meal}`);}
+ }
+ assert.equal((await f.scan(endedCards[0].token)).data.reason,'already_scanned');
+ // After the sticker's last day, the plan and the stay agree: red.
+ when('2026-12-06','lunch');assert.equal((await f.scan(endedCards[0].token)).data.reason,'after_last_meal');
+ // All seven printed guests eat although the plan counts 5.
+ when('2026-12-02','dinner');for(const c of fewerCards)assert.equal((await f.scan(c.token)).data.reason,'admitted');
+ assert.equal((await f.call('/summary?date=2026-12-02')).data.dinner,7);
+ // A guest beyond the stay's PAX keeps the plan's rules (the PAX is reduced on the Tours page after printing).
+ await f.db.prepare('UPDATE tours SET pax=5 WHERE id=?').bind(fewer.id).run();
+ when('2026-12-03','breakfast');for(const c of fewerCards.slice(0,5))assert.equal((await f.scan(c.token)).data.reason,'admitted');
+ assert.equal((await f.scan(fewerCards[5].token)).data.reason,'meal_pax_full');
  }finally{await f.close();}
 });
 test('Cloudflare: KUN HR and Amatullah Aai tours print one group card, and one scan counts the whole tour',async()=>{
@@ -880,11 +909,16 @@ test('Cloudflare: KUN HR and Amatullah Aai tours print one group card, and one s
  }finally{await f.close();}
 });
 test('Cloudflare: an offline gate phone applies the meal plan and group cards from its own copy',async()=>{
- const feed=mealFeed([['26/5001',3,[[at('2026-12-01','L'),at('2026-12-02','D'),3],[at('2026-12-04','B'),at('2026-12-05','L'),2]]],['26/5002',4,[[at('2026-12-01','B'),at('2026-12-05','D'),4]]]]);
+ const feed=mealFeed([['26/5001',3,[[at('2026-12-01','L'),at('2026-12-02','D'),3],[at('2026-12-04','B'),at('2026-12-05','L'),2]]],['26/5002',4,[[at('2026-12-01','B'),at('2026-12-05','D'),4]]],
+  ['26/5006',2,[[at('2026-12-01','L'),at('2026-12-03','B'),2]]]]);
  const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));let dom;try{
  let now='2026-12-03T10:00:00Z';const setNow=value=>{now=value;f.setTime(value);};setNow(now);
  const planned=await f.tour(3,{tour_id:'26/5001',arrival:'2026-12-01',departure:'2026-12-05'}),group=await f.tour(5,{tour_id:'26/5002',office:'KUN HR',arrival:'2026-12-01',departure:'2026-12-05'});
- const cards=(await f.issue(planned.id)).cards,groupCard=(await f.issue(group.id)).cards[0];
+ // 26/5006's plan ends at breakfast on 3 December, but its stay (and sticker) runs to 5 December.
+ const sticker=await f.tour(2,{tour_id:'26/5006',arrival:'2026-12-01',departure:'2026-12-05'});
+ const cards=(await f.issue(planned.id)).cards,groupCard=(await f.issue(group.id)).cards[0],stickerCard=(await f.issue(sticker.id)).cards[0];
+ // 26/5001's stay is switched off, so its plan alone decides (a stay that covers the day keeps the stay rules).
+ await f.db.prepare('UPDATE tours SET active=0 WHERE id=?').bind(planned.id).run();
  assert.equal((await f.call('/settings',{mealPlan:{url:'https://feed.example/exec'}})).status,200);assert.equal((await f.call('/meal-plan/refresh',{})).status,200);
  const html=readFileSync('public/index.html','utf8'),js=readFileSync('public/app.js','utf8');let offline=false;
  dom=new JSDOM(html,{url:'https://mawayid.test/scanner',runScripts:'outside-only',pretendToBeVisual:true});
@@ -925,10 +959,12 @@ test('Cloudflare: an offline gate phone applies the meal plan and group cards fr
  // After the last meal (lunch on 5 December), dinner is red.
  setNow('2026-12-05T16:00:00Z');await new Promise(r=>setTimeout(r,3100));offline=true;
  [color,text]=await check(`MW1:${cards[0].token}`);assert.equal(color,'red');assert.match(text,/After last meal/);
+ // A card whose sticker still covers the day stays green after its plan's last meal.
+ [color,text]=await check(`MW1:${stickerCard.token}`);assert.equal(color,'green',text);
  // The server records the same results; it names the reason the phone showed red.
  await flush();
  const logs=(await f.db.prepare('SELECT person_no,date,meal,reason,guests FROM scan_logs ORDER BY id').all()).results.map(r=>[r.person_no,r.date,r.meal,r.reason,r.guests]);
  assert.deepEqual(logs,[[1,'2026-12-03','lunch','away_for_meal',null],[1,'2026-12-04','lunch','admitted',null],[2,'2026-12-04','lunch','admitted',null],
-  [3,'2026-12-04','lunch','meal_pax_full',null],[1,'2026-12-04','lunch','admitted',4],[1,'2026-12-05','dinner','after_last_meal',null]]);
+  [3,'2026-12-04','lunch','meal_pax_full',null],[1,'2026-12-04','lunch','admitted',4],[1,'2026-12-05','dinner','after_last_meal',null],[1,'2026-12-05','dinner','admitted',null]]);
  }finally{dom?.window.close();await f.close();}
 });
