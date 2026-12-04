@@ -860,13 +860,13 @@ test('Cloudflare: the meal plan never turns away a card whose sticker covers the
  assert.equal((await f.scan(fewerCards[5].token)).data.reason,'meal_pax_full');
  }finally{await f.close();}
 });
-test('Cloudflare: KUN HR and Amatullah Aai tours print one group card, and one scan counts the whole tour',async()=>{
+test('Cloudflare: KUN HR tours print one group card, one scan counts the whole tour, and Amatullah Aai prints a card per guest',async()=>{
  const feed=mealFeed([['26/5002',4,[[at('2026-12-01','B'),at('2026-12-03','D'),4]]]]);
  const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));try{
  f.setTime('2026-12-01T05:00:00Z');
  const kun=await f.tour(5,{tour_id:'26/5002',office:'KUN HR',arrival:'2026-12-01',departure:'2026-12-03'});
- const aai=await f.tour(6,{tour_id:'26/5004',office:'Amatullah Aai',arrival:'2026-12-01',departure:'2026-12-03'});
- const usual=await f.tour(2,{tour_id:'26/5005',office:'FH Mumbai',arrival:'2026-12-01',departure:'2026-12-03'});
+ const aai=await f.tour(6,{tour_id:'26/5004',office:'Kun Hr Najaf',arrival:'2026-12-01',departure:'2026-12-03'});
+ const usual=await f.tour(2,{tour_id:'26/5005',office:'Amatullah Aai',arrival:'2026-12-01',departure:'2026-12-03'});
  const listed=async()=>new Map((await f.call('/tours?arrival=2026-12-01')).data.map(t=>[t.tour_id,t]));
  let rows=await listed();assert.deepEqual(['26/5002','26/5004','26/5005'].map(id=>[rows.get(id).group_card,rows.get(id).issued]),[[1,0],[1,0],[0,0]]);
  const job=await f.issue(kun.id);

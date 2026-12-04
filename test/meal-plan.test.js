@@ -56,8 +56,8 @@ test('meal plan: the feed is read with redirects followed, and a failure says wh
   await assert.rejects(readFeed('https://feed.example/exec', async () => new Response('<html>')), /did not answer with JSON/);
 });
 
-test('group cards: KUN HR and Amatullah Aai offices, whatever the spacing or case', () => {
-  assert.deepEqual(['KUN HR', 'kun  hr', 'Amatullah Aai', 'Amatullah Aai Saheba Trust', 'HR', 'FH Mumbai', null].map(isGroupOffice), [true, true, true, true, false, false, false]);
+test('group cards: KUN HR offices only, whatever the spacing or case', () => {
+  assert.deepEqual(['KUN HR', 'kun  hr', 'KUN HR Najaf', 'Amatullah Aai', 'Amatullah Aai Saheba Trust', 'HR', 'FH Mumbai', null].map(isGroupOffice), [true, true, true, false, false, false, false, false]);
 });
 
 test('group cards on the Node server: one card for the tour, and one scan counts every guest', async () => {
