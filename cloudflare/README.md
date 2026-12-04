@@ -80,7 +80,7 @@ Follow the [separate ToursSync setup](../README.md#separate-tours-sync--preserve
 
 ## Meal plan feed
 
-A second cron trigger (`5-59/10 * * * *`, `MEAL_PLAN_CRON` in `cloudflare/worker.js`) reads the thaal count's meal plan feed, whose link is saved in Settings (D1 `settings` key `mealPlanSource`), and writes only the changed plans to `meal_plans`. Each read is one request to the feed and runs in its own invocation, apart from the NKERP read. See the main README for the rules.
+A second cron trigger (`5-59/10 * * * *`, `MEAL_PLAN_CRON` in `cloudflare/worker.js`) reads the thaal count's meal plan feed, whose link is saved in Settings (D1 `settings` key `mealPlanSource`), and writes only the changed plans to `meal_plans`. The same read sets the PAX of current Sheet stays whose tour has a plan (never below the people printed) and, when any plan changed, asks the Sheet to sync again; the Sheet sync also takes the PAX from `meal_plans`. Each read is one request to the feed and runs in its own invocation, apart from the NKERP read. See the main README for the rules.
 
 ## Free-plan capacity and retention
 

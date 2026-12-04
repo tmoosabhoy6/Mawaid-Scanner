@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plansFromFeed, planCheck, planChanges, mealSlot, validFeedUrl, readFeed } from '../src/meal-plan.js';
+import { plansFromFeed, planCheck, planChanges, mealSlot, validFeedUrl, readFeed, planPax, mealPlanPax, storedPaxChanges, planPaxNote } from '../src/meal-plan.js';
 import { isGroupOffice } from '../src/rules.js';
 import { fixture, tour, issue, scan } from './helpers.js';
 
@@ -33,6 +33,43 @@ test('meal plan: the feed becomes one compact plan per tour ID, in meal order', 
   // Outside the feed's window, or with no meal, the plan does not apply and the stay dates decide.
   assert.deepEqual([check('2026-12-30', 'lunch'), check('2026-11-26', 'lunch'), check('2026-12-03', null), planCheck(null, '2026-12-03', 'lunch')], [null, null, null, null]);
   assert.deepEqual([mealSlot('2026-12-03', 'breakfast'), mealSlot('2026-12-03', 'lunch'), mealSlot('2026-12-03', 'dinner')], ['2026-12-031', '2026-12-032', '2026-12-033']);
+});
+
+// Live, 4 December 2026: the Sheet had 59 PAX for 26/2696 (FH Mumbai) while NKERP and the thaal count had 41.
+test('meal plan: a Sheet stay takes its PAX from the thaal count, the largest on its days; other stays keep the Sheet', () => {
+  const { plans } = plansFromFeed(feed([
+    tourOf('26/2696', [[point('2026-12-05', 'L'), point('2026-12-10', 'B'), 41]]),
+    tourOf('26/7001', [[point('2026-12-01', 'L'), point('2026-12-02', 'D'), 12], [point('2026-12-04', 'B'), point('2026-12-05', 'L'), 9]]),
+    tourOf('26/7002', [[point('2026-12-20', 'B'), point('2026-12-22', 'D'), 3]]),
+    tourOf('26/7003', [[point('2026-12-05', 'L'), point('2026-12-08', 'D'), 6]]),
+  ]));
+  const plan = id => JSON.parse(plans.get(id));
+  assert.equal(planPax(plan('26/2696'), '2026-12-05', '2026-12-10'), 41);
+  // A Najaf trip between two periods: the larger PAX, so every guest of the stay has a card.
+  assert.equal(planPax(plan('26/7001'), '2026-12-01', '2026-12-05'), 12);
+  assert.equal(planPax(plan('26/7001'), '2026-12-04', '2026-12-05'), 9);
+  // A plan for another visit of the same tour ID gives no PAX.
+  assert.equal(planPax(plan('26/7002'), '2026-12-01', '2026-12-05'), null);
+  assert.equal(planPax(null, '2026-12-01', '2026-12-05'), null);
+  const sheet = [
+    { tour_id: '26/2696', office: 'FH Mumbai', arrival: '2026-12-05', departure: '2026-12-10', pax: 59 },
+    { tour_id: '26/7002', office: 'Other visit', arrival: '2026-12-01', departure: '2026-12-05', pax: 5 },
+    { tour_id: '26/8000', office: 'Not in feed', arrival: '2026-12-05', departure: '2026-12-10', pax: 7 },
+    // The plan can raise the PAX too, and an ID written without its year finds its plan.
+    { tour_id: '7003', office: 'No year', arrival: '2026-12-05', departure: '2026-12-08', pax: 4 },
+  ];
+  const out = mealPlanPax(sheet, plans);
+  assert.deepEqual(out.map(t => [t.pax, t.sheet_pax]), [[41, 59], [5, undefined], [7, undefined], [6, 4]]);
+  assert.equal(out[1], sheet[1]);
+  assert.equal(planPaxNote(out[0]), '26/2696 FH Mumbai (2026-12-05): 41 PAX from the thaal count; the Sheet has 59');
+  // Stored stays change at once after a read, never below the people printed.
+  assert.deepEqual(storedPaxChanges([
+    { id: 'a', tour_id: '26/2696', arrival: '2026-12-05', departure: '2026-12-10', pax: 59, issued: 0 },
+    { id: 'b', tour_id: '26/7001', arrival: '2026-12-04', departure: '2026-12-05', pax: 15, issued: 15 },
+    { id: 'c', tour_id: '26/7001', arrival: '2026-12-04', departure: '2026-12-05', pax: 15, issued: 11 },
+    { id: 'd', tour_id: '26/8000', arrival: '2026-12-05', departure: '2026-12-10', pax: 7, issued: 0 },
+    { id: 'e', tour_id: '26/2696', arrival: '2026-12-05', departure: '2026-12-10', pax: 41, issued: 0 },
+  ], plans), [{ id: 'a', tour_id: '26/2696', from: 59, to: 41 }, { id: 'c', tour_id: '26/7001', from: 15, to: 11 }]);
 });
 
 test('meal plan: a feed that is not a meal plan is refused, so the last good plan stays', () => {

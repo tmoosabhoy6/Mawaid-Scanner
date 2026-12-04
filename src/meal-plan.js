@@ -10,7 +10,7 @@
 // the meals counted for the tour stay within that period's PAX. Outside them the card is red: before the first meal,
 // after the last meal, or away (a gap). Tours the feed does not list, and dates outside the feed's from–to window,
 // keep the stay-date rules. The feed is only read; nothing is sent to it.
-import { validDate } from './rules.js';
+import { validDate, bareTourId } from './rules.js';
 
 export const FEED_FORMAT = 'mawaid-meal-plan/1', FEED_SITE = 'karbala';
 // A meal's place in the day. A slot is the date followed by this digit ("2026-11-27" + "2" is lunch on 27 November),
@@ -82,6 +82,47 @@ export const PLAN_SQL = {
     CROSS JOIN admissions a5 ON a5.person_id=p5.id AND a5.date=?2 AND a5.meal=?5
     WHERE t5.id IN (SELECT id FROM tours WHERE tour_id=${tid} UNION ALL SELECT id FROM tours WHERE shared_tour_id=${tid}))`,
 };
+
+// PAX from the thaal count. The Karbala Ziyarat Sheet's PAX can be out of date (live, 4 December 2026: the Sheet had
+// 59 for 26/2696 while NKERP and the thaal count had 41, so 59 cards would have printed). The thaal count takes its PAX
+// from NKERP, so a Sheet stay whose tour ID has a plan takes the plan's PAX: the largest PAX of the plan's periods that
+// fall on the stay's days (a period's PAX drops when part of the group leaves early, and every guest needs a card).
+// A stay none of whose days is in the plan keeps the Sheet's PAX. Printed cards are never taken away: the sync and
+// storedPaxChanges keep the PAX at or above the people already printed.
+// plans: Map(tour ID → stored plan JSON text or object). A Sheet ID written without its year (2696) finds 26/2696.
+export function planLookup(plans) {
+  const byId = new Map();
+  for (const [id, raw] of plans) {
+    let plan = raw; if (typeof raw === 'string') { try { plan = JSON.parse(raw); } catch { continue; } }
+    if (!Array.isArray(plan?.p)) continue;
+    byId.set(id, plan); const bare = bareTourId(id); if (!byId.has(bare)) byId.set(bare, plan);
+  }
+  return id => byId.get(id) || (String(id).includes('/') ? null : byId.get(bareTourId(id))) || null;
+}
+export function planPax(plan, arrival, departure) {
+  if (!plan || !validDate(arrival) || !validDate(departure)) return null;
+  const a = `${arrival}1`, z = `${departure}3`, paxes = plan.p.filter(([from, to]) => from <= z && to >= a).map(p => p[2]);
+  return paxes.length ? Math.max(...paxes) : null;
+}
+// The Sheet's stays with the thaal count's PAX. A changed stay keeps the Sheet's own PAX in sheet_pax.
+export function mealPlanPax(tours, plans) {
+  const find = planLookup(plans);
+  return tours.map(tour => {
+    const pax = planPax(find(tour.tour_id), tour.arrival, tour.departure);
+    return pax && pax !== tour.pax ? { ...tour, pax, sheet_pax: tour.pax } : tour;
+  });
+}
+// The line Settings shows for a stay whose PAX comes from the thaal count.
+export const planPaxNote = t => `${t.tour_id} ${t.office} (${t.arrival}): ${t.pax} PAX from the thaal count; the Sheet has ${t.sheet_pax}`;
+// Stored Sheet stays whose PAX should change now, after a meal plan read, without waiting for the Sheet's next sync.
+// rows: id, tour_id, arrival, departure, pax, issued (people printed). Never below the people printed.
+export function storedPaxChanges(rows, plans) {
+  const find = planLookup(plans);
+  return rows.map(r => {
+    const pax = planPax(find(r.tour_id), r.arrival, r.departure);
+    return pax ? { id: r.id, tour_id: r.tour_id, from: r.pax, to: Math.max(pax, r.issued || 0) } : null;
+  }).filter(c => c && c.to !== c.from);
+}
 
 // Reads the feed. A Google Apps Script web app answers with a redirect to the JSON, which fetch follows.
 export async function readFeed(url, fetcher = fetch, timeoutMs = 25000) {

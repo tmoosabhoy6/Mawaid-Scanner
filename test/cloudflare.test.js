@@ -860,6 +860,40 @@ test('Cloudflare: the meal plan never turns away a card whose sticker covers the
  assert.equal((await f.scan(fewerCards[5].token)).data.reason,'meal_pax_full');
  }finally{await f.close();}
 });
+// Live, 4 December 2026: the Sheet had 59 PAX for 26/2696 (FH Mumbai, arriving 5 December) while NKERP and the thaal
+// count had 41, and the app showed 59 and would have printed 59 cards.
+test('Cloudflare: a Sheet stay takes its PAX from the thaal count; printed cards are never taken away',async()=>{
+ let feed=mealFeed([['26/2696',41,[[at('2026-12-05','L'),at('2026-12-10','B'),41]]],['26/3479',9,[[at('2026-12-03','L'),at('2026-12-05','L'),9]]]]);
+ const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));try{
+ f.setTime('2026-12-04T10:00:00Z');
+ const source={spreadsheetId:'12JRDK0EmTyO7d07FsOEtp1VHvZg2WGO2HrVLcENEWUE',tab:'Tours'};
+ const sync=tours=>f.call('/sync/tours',{...source,tours},'none',{headers:{Authorization:`Bearer ${config.SYNC_TOKEN}`}});
+ const sheet=[{tour_id:'26/2696',office:'FH Mumbai',arrival:'2026-12-05',departure:'2026-12-10',pax:59},{tour_id:'26/3479',office:'FH UAE',arrival:'2026-12-03',departure:'2026-12-05',pax:15},
+  {tour_id:'26/4131',office:'FH Mumbai',arrival:'2026-12-05',departure:'2026-12-10',pax:18}];
+ const pax=async()=>Object.fromEntries((await f.call('/tours')).data.map(t=>[t.tour_id,t.pax]));
+ // Before the feed is read, the Sheet's PAX. 26/3479 is printed with its 15.
+ assert.equal((await sync(sheet)).status,200);assert.deepEqual(await pax(),{'26/2696':59,'26/3479':15,'26/4131':18});
+ const printed=(await f.call('/tours')).data.find(t=>t.tour_id==='26/3479');const cards=(await f.issue(printed.id)).cards;assert.equal(cards.length,15);
+ // Reading the feed changes the stays at once, without waiting for the Sheet, and asks the Sheet to sync again.
+ f.setTime('2026-12-04T10:05:00Z');assert.equal((await f.call('/settings',{mealPlan:{url:'https://feed.example/exec'}})).status,200);
+ const read=await f.call('/meal-plan/refresh',{});assert.deepEqual(read.data,{tours:2,changed:2,removed:0,paxChanged:1});
+ assert.deepEqual(await pax(),{'26/2696':41,'26/3479':15,'26/4131':18});
+ const config_=(await f.call('/sync/config',undefined,'none',{headers:{Authorization:`Bearer ${config.SYNC_TOKEN}`}})).data;assert.ok(config_.requestedAt>config_.lastSuccess);
+ // The next Sheet sync keeps the thaal count's PAX, and Settings lists the stays that take it.
+ assert.equal((await sync(sheet)).status,200);assert.deepEqual(await pax(),{'26/2696':41,'26/3479':15,'26/4131':18});
+ const settings=(await f.call('/settings')).data.sync;
+ assert.deepEqual(settings.paxFromPlan,['26/2696 FH Mumbai (2026-12-05): 41 PAX from the thaal count; the Sheet has 59','26/3479 FH UAE (2026-12-03): 9 PAX from the thaal count; the Sheet has 15']);
+ assert.ok(settings.notes.includes('26/3479: the thaal count has 9 PAX (the Sheet 15) but 15 cards are printed; every printed card still works.'));
+ // 26/2696 prints 41 cards; every printed card of 26/3479 still eats.
+ const mumbai=(await f.call('/tours')).data.find(t=>t.tour_id==='26/2696');assert.equal((await f.issue(mumbai.id)).cards.length,41);
+ f.setTime('2026-12-04T10:00:00Z');for(const c of cards)assert.equal((await f.scan(c.token)).data.reason,'admitted');
+ // A tour that leaves the feed gets the Sheet's PAX back at the next sync.
+ feed=mealFeed([['26/3479',9,[[at('2026-12-03','L'),at('2026-12-05','L'),9]]]]);
+ assert.equal((await f.call('/meal-plan/refresh',{})).status,200);assert.equal((await sync([...sheet.slice(1),{...sheet[0],pax:44}])).status,200);
+ assert.equal((await pax())['26/2696'],44);
+ }finally{await f.close();}
+});
+
 test('Cloudflare: KUN HR tours print one group card, one scan counts the whole tour, and Amatullah Aai prints a card per guest',async()=>{
  const feed=mealFeed([['26/5002',4,[[at('2026-12-01','B'),at('2026-12-03','D'),4]]]]);
  const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));try{

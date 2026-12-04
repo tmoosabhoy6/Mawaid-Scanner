@@ -8,6 +8,8 @@ import { bareTourId } from './rules.js';
 // - A stay that would still overlap another stay is left out with a warning; the rest of the Sheet is imported.
 // - The Sheet can add to a stay with printed cards but never take away from it, so an everyday edit cannot turn
 //   cards red: its PAX never drops below the cards printed, and its dates only widen. Notes list each such stay.
+//   On Cloudflare a tour's PAX comes from the thaal count's meal plan when it has one (mealPlanPax in meal-plan.js);
+//   such a tour carries the Sheet's own PAX in sheet_pax.
 // Steps run in the returned order, each against the state the earlier steps leave, so no step trips a trigger.
 // Stored rows carry issued, the number of people with cards. Notes cover stays departing today or later.
 const overlaps = (row, tour) => row.arrival <= tour.departure && row.departure >= tour.arrival;
@@ -25,7 +27,7 @@ export function planSync(existing, tours, today = '') {
     if (rows.some(r => r !== target && ((r.tour_id === next.tour_id && overlaps(r, next)) || r.source_key === next.source_key))) { skipped.push(tour); continue; }
     if (!target) { rows.push({ id: tour.id, ...next, issued: 0 }); steps.push({ insert: tour }); continue; }
     claimed.add(target.id);
-    if (next.departure >= today && tour.pax < issued) notes.push(`${tour.tour_id}: the Sheet has ${tour.pax} PAX but ${issued} cards are printed; every printed card still works.`);
+    if (next.departure >= today && tour.pax < issued) notes.push(`${tour.tour_id}: ${tour.sheet_pax ? `the thaal count has ${tour.pax} PAX (the Sheet ${tour.sheet_pax})` : `the Sheet has ${tour.pax} PAX`} but ${issued} cards are printed; every printed card still works.`);
     if (next.departure >= today && (next.arrival !== tour.arrival || next.departure !== tour.departure)) notes.push(`${tour.tour_id}: the Sheet has ${tour.arrival} to ${tour.departure}; its printed cards keep working ${next.arrival} to ${next.departure}.`);
     if (Object.keys(next).some(k => target[k] !== next[k])) steps.push({ update: target.id, tour: { ...tour, ...next } });
     Object.assign(target, next);
