@@ -104,16 +104,55 @@ export function planPax(plan, arrival, departure) {
   const a = `${arrival}1`, z = `${departure}3`, paxes = plan.p.filter(([from, to]) => from <= z && to >= a).map(p => p[2]);
   return paxes.length ? Math.max(...paxes) : null;
 }
-// The Sheet's stays with the thaal count's PAX. A changed stay keeps the Sheet's own PAX in sheet_pax.
-export function mealPlanPax(tours, plans) {
+// Departure from the thaal count. The Sheet's departure (Wada + 1 day) can end a stay before the tour leaves: live,
+// 7 December 2026, the Sheet ended 26/3824 (Al Anwar) on 8 December while the thaal count, from NKERP, had its last
+// meal at lunch on 9 December. The gate already let those guests in on the 9th through the plan, but Tours showed the
+// 8th and the tour number typed at the gate found no guest staying. So a Sheet stay whose tour ID has a plan departs on
+// the last day of the plan's periods that fall on its days, when that is later. Like the plan at the gate, this only
+// ever adds days: a plan that ends earlier leaves the Sheet's departure. It never runs into the next stay of the same
+// tour ID (a second visit after Najaf): the day before that stay arrives is the latest.
+export function planDeparture(plan, arrival, departure) {
+  if (!plan || !validDate(arrival) || !validDate(departure)) return null;
+  const a = `${arrival}1`, z = `${departure}3`;
+  const last = plan.p.filter(([from, to]) => from <= z && to >= a).reduce((m, p) => p[1] > m ? p[1] : m, '').slice(0, 10);
+  return last > departure ? last : null;
+}
+// The latest departure a stay can take before the next stay of the same tour ID arrives.
+const dayBefore = date => new Date(Date.parse(`${date}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+function nextStayCap(stays, stay) {
+  const next = stays.filter(o => o !== stay && o.tour_id === stay.tour_id && o.arrival > stay.arrival).reduce((m, o) => !m || o.arrival < m ? o.arrival : m, null);
+  return next ? dayBefore(next) : null;
+}
+function cappedDeparture(plan, stay, stays) {
+  const later = planDeparture(plan, stay.arrival, stay.departure), cap = nextStayCap(stays, stay);
+  const day = later && cap && later > cap ? cap : later;
+  return day && day > stay.departure ? day : null;
+}
+// The Sheet's stays with the thaal count's PAX and departure. A changed stay keeps the Sheet's own PAX in sheet_pax and
+// its own departure in sheet_departure.
+export function mealPlanStays(tours, plans) {
   const find = planLookup(plans);
   return tours.map(tour => {
-    const pax = planPax(find(tour.tour_id), tour.arrival, tour.departure);
-    return pax && pax !== tour.pax ? { ...tour, pax, sheet_pax: tour.pax } : tour;
+    const plan = find(tour.tour_id), pax = planPax(plan, tour.arrival, tour.departure), departure = cappedDeparture(plan, tour, tours);
+    let out = tour;
+    if (pax && pax !== tour.pax) out = { ...out, pax, sheet_pax: tour.pax };
+    if (departure) out = { ...out, departure, sheet_departure: tour.departure };
+    return out;
   });
 }
 // The line Settings shows for a stay whose PAX comes from the thaal count.
 export const planPaxNote = t => `${t.tour_id} ${t.office} (${t.arrival}): ${t.pax} PAX from the thaal count; the Sheet has ${t.sheet_pax}`;
+// The line Settings shows for a stay whose departure comes from the thaal count.
+export const planDepartureNote = t => `${t.tour_id} ${t.office} (${t.arrival}): departs ${t.departure} by the thaal count; the Sheet has ${t.sheet_departure}`;
+// Stored Sheet stays whose departure should move later now, after a meal plan read. rows: id, tour_id, arrival,
+// departure. The update in the Worker also checks every other stay of the tour ID, as the overlap trigger does.
+export function storedDepartureChanges(rows, plans) {
+  const find = planLookup(plans);
+  return rows.map(r => {
+    const to = cappedDeparture(find(r.tour_id), r, rows);
+    return to ? { id: r.id, tour_id: r.tour_id, from: r.departure, to } : null;
+  }).filter(Boolean);
+}
 // Stored Sheet stays whose PAX should change now, after a meal plan read, without waiting for the Sheet's next sync.
 // rows: id, tour_id, arrival, departure, pax, issued (people printed). Never below the people printed.
 export function storedPaxChanges(rows, plans) {

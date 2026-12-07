@@ -894,6 +894,34 @@ test('Cloudflare: a Sheet stay takes its PAX from the thaal count; printed cards
  }finally{await f.close();}
 });
 
+// Live, 7 December 2026: the Sheet ended 26/3824 (Al Anwar) on 8 December while the thaal count, from NKERP, had its
+// last meal at lunch on 9 December, so Tours showed the 8th.
+test('Cloudflare: a Sheet stay departs on the thaal count\'s last meal day when that is later',async()=>{
+ const feed=mealFeed([['26/3824',2,[[at('2026-12-05','B'),at('2026-12-09','L'),2]]],['26/7001',3,[[at('2026-12-05','B'),at('2026-12-10','L'),3]]]]);
+ const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));try{
+ f.setTime('2026-12-07T10:00:00Z');
+ const source={spreadsheetId:'12JRDK0EmTyO7d07FsOEtp1VHvZg2WGO2HrVLcENEWUE',tab:'Tours'};
+ const sync=tours=>f.call('/sync/tours',{...source,tours},'none',{headers:{Authorization:`Bearer ${config.SYNC_TOKEN}`}});
+ // 26/7001 comes back on 9 December for a second stay, so its first stay cannot run past the 8th.
+ const sheet=[{tour_id:'26/3824',office:'Al Anwar',arrival:'2026-12-02',departure:'2026-12-08',pax:2},{tour_id:'26/7001',office:'Two visits',arrival:'2026-12-05',departure:'2026-12-07',pax:3},
+  {tour_id:'26/7001',office:'Two visits',arrival:'2026-12-09',departure:'2026-12-11',pax:3}];
+ const stays=async()=>(await f.call('/tours')).data.map(t=>`${t.tour_id} ${t.arrival} ${t.departure}`).sort();
+ assert.equal((await sync(sheet)).status,200);
+ const anwar=(await f.call('/tours')).data.find(t=>t.tour_id==='26/3824'),cards=(await f.issue(anwar.id)).cards;
+ // The feed read moves the departure at once; the first stay of 26/7001 stops the day before its second stay.
+ assert.equal((await f.call('/settings',{mealPlan:{url:'https://feed.example/exec'}})).status,200);
+ assert.deepEqual((await f.call('/meal-plan/refresh',{})).data,{tours:2,changed:2,removed:0,departuresChanged:2});
+ assert.deepEqual(await stays(),['26/3824 2026-12-02 2026-12-09','26/7001 2026-12-05 2026-12-08','26/7001 2026-12-09 2026-12-11']);
+ // The Sheet's next sync keeps it, and Settings lists the stays.
+ assert.equal((await sync(sheet)).status,200);
+ assert.deepEqual(await stays(),['26/3824 2026-12-02 2026-12-09','26/7001 2026-12-05 2026-12-08','26/7001 2026-12-09 2026-12-11']);
+ const settings=(await f.call('/settings')).data.sync;assert.equal(settings.skipped,undefined);
+ assert.deepEqual(settings.departureFromPlan,['26/3824 Al Anwar (2026-12-02): departs 2026-12-09 by the thaal count; the Sheet has 2026-12-08','26/7001 Two visits (2026-12-05): departs 2026-12-08 by the thaal count; the Sheet has 2026-12-07']);
+ // Both guests eat on the 9th.
+ f.setTime(`2026-12-09T${MEAL_TIME.lunch}`);for(const c of cards)assert.equal((await f.scan(c.token)).data.reason,'admitted');
+ }finally{await f.close();}
+});
+
 test('Cloudflare: KUN HR tours print one group card, one scan counts the whole tour, and Amatullah Aai prints a card per guest',async()=>{
  const feed=mealFeed([['26/5002',4,[[at('2026-12-01','B'),at('2026-12-03','D'),4]]]]);
  const f=await fixture({},MIGRATIONS,async()=>Response.json(feed));try{

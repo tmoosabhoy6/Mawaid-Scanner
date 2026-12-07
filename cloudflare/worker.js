@@ -1,6 +1,6 @@
 import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, tourIdSql, isGroupOffice, TIME_ZONE, START_DATE } from '../src/rules.js';
 import { SCAN_SQL, FIRST_ADMISSION_SQL, REPEAT_REASONS, GREEN_REASONS, scanMessage, offlineTime, scanGate, scanEntry, tourParam } from '../src/scan-query.js';
-import { plansFromFeed, planChanges, readFeed, validFeedUrl, UPSERT_PLANS_SQL, REMOVE_PLANS_SQL, mealPlanPax, planPaxNote, storedPaxChanges } from '../src/meal-plan.js';
+import { plansFromFeed, planChanges, readFeed, validFeedUrl, UPSERT_PLANS_SQL, REMOVE_PLANS_SQL, mealPlanStays, planPaxNote, planDepartureNote, storedPaxChanges, storedDepartureChanges } from '../src/meal-plan.js';
 import { STICKER_BASE_SQL, TYPED_SQL, assignStickers, typedCard, typedParams, stickerTour, looseTyped, currentTyped } from '../src/sticker.js';
 import { SUMMARY_SQL, GATE_SUMMARY_SQL, summaryWithGates, tourReportQuery } from '../src/summary.js';
 import { offlineData } from '../src/offline.js';
@@ -281,21 +281,22 @@ async function syncTours(db,body,stamp){
  tours=nkerpArrivals(tours,(await getSetting(db,'nkerp',null))?.visits);
  const corrected=tours.filter(t=>t.sheet_arrival).map(t=>`${t.tour_id} arrived ${t.arrived.replace('T',' ')}; Sheet Pehli ${t.sheet_arrival}`);
  // The PAX comes from the thaal count's meal plan, which takes it from NKERP, when the tour has one: the Sheet's PAX
- // can be out of date (src/meal-plan.js). The plans are part of the snapshot, so a changed plan is applied.
- tours=mealPlanPax(tours,new Map((await all(db,'SELECT tour_id,plan FROM meal_plans')).map(r=>[r.tour_id,r.plan])));
+ // can be out of date (src/meal-plan.js). So can its departure: a stay departs on the plan's last meal day when that is
+ // later. The plans are part of the snapshot, so a changed plan is applied.
+ tours=mealPlanStays(tours,new Map((await all(db,'SELECT tour_id,plan FROM meal_plans')).map(r=>[r.tour_id,r.plan])));
  const paxFromPlan=tours.filter(t=>t.sheet_pax).map(planPaxNote);
- // v3: the first sync after PAX came from the meal plan runs in full.
- const snapshot=await hash(JSON.stringify({v:3,source:[source.spreadsheetId,source.tab],tours:[...tours].sort((a,b)=>a.tour_id.localeCompare(b.tour_id)||a.arrival.localeCompare(b.arrival)),held:[...held].sort()}));
+ // v4: the first sync after the departure came from the meal plan runs in full.
+ const snapshot=await hash(JSON.stringify({v:4,source:[source.spreadsheetId,source.tab],tours:[...tours].sort((a,b)=>a.tour_id.localeCompare(b.tour_id)||a.arrival.localeCompare(b.arrival)),held:[...held].sort()}));
  const previous=await getSetting(db,'sync',null);
- const sync={lastSuccess:stamp,imported:tours.length,snapshot,tabs:Array.isArray(body.tabs)?body.tabs.filter(t=>typeof t==='string').slice(0,100):[],notes:[],corrected,paxFromPlan};
+ const sync={lastSuccess:stamp,imported:tours.length,snapshot,tabs:Array.isArray(body.tabs)?body.tabs.filter(t=>typeof t==='string').slice(0,100):[],notes:[],corrected,paxFromPlan,departureFromPlan:tours.filter(t=>t.sheet_departure).map(planDepartureNote)};
  const clearError=stmt(db,"DELETE FROM settings WHERE key='syncError'");
  // An unchanged snapshot does not touch any tour row, unless the last one left a stay out: that is planned again.
- if(previous?.snapshot===snapshot&&!previous.skipped){sync.notes=previous.notes||[];sync.warnings=[...sync.notes,...warnings].slice(0,50);await db.batch([settingStmt(db,'sync',sync),clearError]);return json({ok:true,count:tours.length,changedTours:0});}
+ if(previous?.snapshot===snapshot&&!previous.skipped){sync.notes=previous.notes||[];sync.departureFromPlan=previous.departureFromPlan||[];sync.warnings=[...sync.notes,...warnings].slice(0,50);await db.batch([settingStmt(db,'sync',sync),clearError]);return json({ok:true,count:tours.length,changedTours:0});}
  // The source key stays on the Sheet's own arrival (Pehli), so the stay keeps its identity whether or not NKERP moves it.
  const keyed=tours.map(t=>({...t,id:crypto.randomUUID(),source_key:`${source.spreadsheetId}|${source.tab}|${t.tour_id}|${t.sheet_arrival||t.arrival}`}));
  const today=serviceAt(new Date(stamp)).date,stored=await all(db,'SELECT t.id,t.tour_id,t.arrival,t.departure,t.office,t.pax,t.source,t.source_key,t.active,(SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS issued FROM tours t WHERE t.tour_id IS NOT NULL');
  const plan=planSync(stored,keyed,today),kept=keptStays(stored,plan,held,today);
- sync.notes=[...plan.notes,...kept.notes];sync.warnings=[...sync.notes,...plan.skipped.map(skippedWarning),...warnings].slice(0,50);
+ sync.notes=[...plan.notes,...kept.notes];sync.departureFromPlan=keyed.filter(t=>t.sheet_departure&&!plan.sheetDeparture.has(t.source_key)).map(planDepartureNote);sync.warnings=[...sync.notes,...plan.skipped.map(skippedWarning),...warnings].slice(0,50);
  if(plan.skipped.length)sync.skipped=plan.skipped.length;
  // Stays with printed cards are never switched off; current ones the Sheet still lists, or with cards, come back on.
  const results=await db.batch([
@@ -356,17 +357,21 @@ export async function refreshMealPlan(env,now=new Date(),fetcher=fetch){
  const source=await getSetting(db,'mealPlanSource',null);if(!source?.url)return{skipped:true};
  try{
   const feed=plansFromFeed(await readFeed(source.url,fetcher)),{upserts,removed}=planChanges(await all(db,'SELECT tour_id,plan FROM meal_plans'),feed.plans);
-  // Current Sheet stays take the plan's PAX straight away (never below the people printed), so a stay is not printed
-  // with the Sheet's PAX while the Sheet's next sync is waited for. A changed plan also asks the Sheet to sync again,
-  // which applies it (or gives a tour that left the feed its Sheet PAX back) within a minute.
-  const today=serviceAt(now).date,pax=storedPaxChanges(await all(db,"SELECT t.id,t.tour_id,t.arrival,t.departure,t.pax,(SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS issued FROM tours t WHERE t.source='sheets' AND t.active=1 AND t.departure>=? AND t.tour_id IS NOT NULL",today),feed.plans);
+  // Current Sheet stays take the plan's PAX (never below the people printed) and a later departure straight away, so a
+  // stay is not printed with the Sheet's PAX, or shown ending early, while the Sheet's next sync is waited for. A
+  // changed plan also asks the Sheet to sync again, which applies it (or gives a tour that left the feed its Sheet PAX
+  // back) within a minute. The departure guard mirrors the overlap triggers, so a stay that would overlap another stay
+  // of its tour ID is left as it is.
+  const today=serviceAt(now).date,stays=await all(db,"SELECT t.id,t.tour_id,t.arrival,t.departure,t.pax,(SELECT COUNT(*) FROM people p WHERE p.tour_id=t.id) AS issued FROM tours t WHERE t.source='sheets' AND t.active=1 AND t.departure>=? AND t.tour_id IS NOT NULL",today);
+  const pax=storedPaxChanges(stays,feed.plans),later=storedDepartureChanges(stays,feed.plans);
   const changed=upserts.length||removed.length;
   const results=await db.batch([...(upserts.length?[stmt(db,UPSERT_PLANS_SQL,JSON.stringify(upserts))]:[]),...(removed.length?[stmt(db,REMOVE_PLANS_SQL,JSON.stringify(removed))]:[]),
    settingStmt(db,'mealPlan',{checkedAt:stamp,generatedAt:feed.generatedAt,from:feed.from,to:feed.to,tours:feed.tours,skipped:feed.skipped.slice(0,50)}),stmt(db,"DELETE FROM settings WHERE key='mealPlanError'"),
    ...(changed?[settingStmt(db,'syncRequestedAt',stamp)]:[]),
-   ...pax.map(c=>stmt(db,'UPDATE tours SET pax=?1 WHERE id=?2 AND pax=?3 AND (SELECT COUNT(*) FROM people p WHERE p.tour_id=tours.id)<=?1',c.to,c.id,c.from))]);
-  const paxChanged=pax.filter((c,i)=>results[results.length-pax.length+i].meta?.changes).length;
-  return{tours:feed.tours,changed:upserts.length,removed:removed.length,...(paxChanged?{paxChanged}:{})};
+   ...pax.map(c=>stmt(db,'UPDATE tours SET pax=?1 WHERE id=?2 AND pax=?3 AND (SELECT COUNT(*) FROM people p WHERE p.tour_id=tours.id)<=?1',c.to,c.id,c.from)),
+   ...later.map(c=>stmt(db,'UPDATE tours SET departure=?1 WHERE id=?2 AND departure=?3 AND NOT EXISTS(SELECT 1 FROM tours o WHERE o.id<>tours.id AND o.tour_id=tours.tour_id AND o.arrival<>tours.arrival AND o.arrival<=?1 AND o.departure>=tours.arrival)',c.to,c.id,c.from))]);
+  const tail=results.slice(results.length-pax.length-later.length),paxChanged=tail.slice(0,pax.length).filter(r=>r.meta?.changes).length,departuresChanged=tail.slice(pax.length).filter(r=>r.meta?.changes).length;
+  return{tours:feed.tours,changed:upserts.length,removed:removed.length,...(paxChanged?{paxChanged}:{}),...(departuresChanged?{departuresChanged}:{})};
  }catch(error){
   console.error(JSON.stringify({message:'meal_plan_refresh_failed',error:String(error.message).slice(0,200)}));
   await settingStmt(db,'mealPlanError',{at:stamp,message:String(error.message).slice(0,300)}).run().catch(()=>{});

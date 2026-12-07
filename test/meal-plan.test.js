@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { plansFromFeed, planCheck, planChanges, mealSlot, validFeedUrl, readFeed, planPax, mealPlanPax, storedPaxChanges, planPaxNote } from '../src/meal-plan.js';
+import { plansFromFeed, planCheck, planChanges, mealSlot, validFeedUrl, readFeed, planPax, mealPlanStays, storedPaxChanges, planPaxNote, planDeparture, planDepartureNote, storedDepartureChanges } from '../src/meal-plan.js';
 import { isGroupOffice } from '../src/rules.js';
 import { fixture, tour, issue, scan } from './helpers.js';
 
@@ -58,8 +58,8 @@ test('meal plan: a Sheet stay takes its PAX from the thaal count, the largest on
     // The plan can raise the PAX too, and an ID written without its year finds its plan.
     { tour_id: '7003', office: 'No year', arrival: '2026-12-05', departure: '2026-12-08', pax: 4 },
   ];
-  const out = mealPlanPax(sheet, plans);
-  assert.deepEqual(out.map(t => [t.pax, t.sheet_pax]), [[41, 59], [5, undefined], [7, undefined], [6, 4]]);
+  const out = mealPlanStays(sheet, plans);
+  assert.deepEqual(out.map(t => [t.pax, t.sheet_pax, t.departure]), [[41, 59, '2026-12-10'], [5, undefined, '2026-12-05'], [7, undefined, '2026-12-10'], [6, 4, '2026-12-08']]);
   assert.equal(out[1], sheet[1]);
   assert.equal(planPaxNote(out[0]), '26/2696 FH Mumbai (2026-12-05): 41 PAX from the thaal count; the Sheet has 59');
   // Stored stays change at once after a read, never below the people printed.
@@ -70,6 +70,36 @@ test('meal plan: a Sheet stay takes its PAX from the thaal count, the largest on
     { id: 'd', tour_id: '26/8000', arrival: '2026-12-05', departure: '2026-12-10', pax: 7, issued: 0 },
     { id: 'e', tour_id: '26/2696', arrival: '2026-12-05', departure: '2026-12-10', pax: 41, issued: 0 },
   ], plans), [{ id: 'a', tour_id: '26/2696', from: 59, to: 41 }, { id: 'c', tour_id: '26/7001', from: 15, to: 11 }]);
+});
+
+// Live, 7 December 2026: the Sheet ended 26/3824 (Al Anwar) on 8 December; the thaal count had its last meal at lunch
+// on 9 December.
+test('meal plan: a stay departs on the plan\'s last meal day when that is later, never earlier, never into the next stay', () => {
+  const { plans } = plansFromFeed(feed([
+    tourOf('26/3824', [[point('2026-12-05', 'B'), point('2026-12-09', 'L'), 2]]),
+    tourOf('26/7001', [[point('2026-12-01', 'L'), point('2026-12-03', 'D'), 12], [point('2026-12-06', 'B'), point('2026-12-09', 'L'), 9]]),
+    tourOf('26/7004', [[point('2026-12-01', 'L'), point('2026-12-04', 'B'), 4]]),
+  ]));
+  const plan = id => JSON.parse(plans.get(id));
+  assert.equal(planDeparture(plan('26/3824'), '2026-12-02', '2026-12-08'), '2026-12-09');
+  // A plan that ends earlier leaves the Sheet's departure.
+  assert.equal(planDeparture(plan('26/7004'), '2026-12-01', '2026-12-06'), null);
+  assert.equal(planDeparture(plan('26/3824'), '2026-12-02', '2026-12-09'), null);
+  assert.equal(planDeparture(null, '2026-12-02', '2026-12-08'), null);
+  // A period after a Najaf gap does not stretch the first visit's stay; only periods on the stay's days count.
+  assert.equal(planDeparture(plan('26/7001'), '2026-12-01', '2026-12-02'), '2026-12-03');
+  const sheet = [
+    { tour_id: '26/3824', office: 'Al Anwar', arrival: '2026-12-02', departure: '2026-12-08', pax: 2 },
+    // The second visit's period reaches the first visit's last day: the first stay ends the day before the second.
+    { tour_id: '26/7001', office: 'Two visits', arrival: '2026-12-01', departure: '2026-12-06', pax: 12 },
+    { tour_id: '26/7001', office: 'Two visits', arrival: '2026-12-08', departure: '2026-12-08', pax: 9 },
+    { tour_id: '26/7004', office: 'Ends early', arrival: '2026-12-01', departure: '2026-12-06', pax: 4 },
+  ];
+  const out = mealPlanStays(sheet, plans);
+  assert.deepEqual(out.map(t => [t.departure, t.sheet_departure]), [['2026-12-09', '2026-12-08'], ['2026-12-07', '2026-12-06'], ['2026-12-09', '2026-12-08'], ['2026-12-06', undefined]]);
+  assert.equal(planDepartureNote(out[0]), '26/3824 Al Anwar (2026-12-02): departs 2026-12-09 by the thaal count; the Sheet has 2026-12-08');
+  assert.deepEqual(storedDepartureChanges(sheet.map((t, i) => ({ id: String(i), ...t })), plans),
+    [{ id: '0', tour_id: '26/3824', from: '2026-12-08', to: '2026-12-09' }, { id: '1', tour_id: '26/7001', from: '2026-12-06', to: '2026-12-07' }, { id: '2', tour_id: '26/7001', from: '2026-12-08', to: '2026-12-09' }]);
 });
 
 test('meal plan: a feed that is not a meal plan is refused, so the last good plan stays', () => {
@@ -114,4 +144,15 @@ test('group cards on the Node server: one card for the tour, and one scan counts
     f.setTime('2026-10-22T04:00:00Z');assert.deepEqual([(await scan(f, cards[0].token)).body.guests], [4]);
     assert.equal((await f.admin.get('/api/summary?date=2026-10-22').expect(200)).body.breakfast, 4);
   } finally { f.close(); }
+});
+
+test('meal plan: a later departure that would overlap another stored stay of the tour ID keeps the Sheet\'s departure', async () => {
+  const { planSync } = await import('../src/sync-plan.js');
+  // A stay of the same tour ID added by hand from 9 December; the thaal count runs the Sheet stay to 9 December.
+  const stored = [{ id: 'hand', tour_id: '26/3824', arrival: '2026-12-09', departure: '2026-12-10', office: 'Al Anwar', pax: 2, source: 'manual', source_key: null, active: 1, issued: 2 }];
+  const tour = { id: 'new', tour_id: '26/3824', office: 'Al Anwar', arrival: '2026-12-02', departure: '2026-12-09', sheet_departure: '2026-12-08', pax: 2, source_key: 'k|t|26/3824|2026-12-02' };
+  const plan = planSync(stored, [tour], '2026-12-07');
+  assert.deepEqual(plan.skipped, []);
+  assert.equal(plan.steps[0].insert.departure, '2026-12-08');
+  assert.ok(plan.sheetDeparture.has(tour.source_key));
 });
