@@ -19,7 +19,7 @@ test('browser PDF bundle generates the 3 by 2 inch QR label and Safari sticker w
  const safari=Buffer.from(await(await dom.window.generateSafariPdf([{office:'Izan Caravan',arrival:'2026-10-21',departure:'2026-10-24',pax:12}],{widthMm:76.2,heightMm:50.8})).arrayBuffer());
  assert.equal(safari.subarray(0,5).toString(),'%PDF-');assert.deepEqual(errors,[]);
  if(process.env.LABEL_TEST_OUTPUT)writeFileSync(process.env.LABEL_TEST_OUTPUT+'/browser-safari.pdf',safari);
- const sticker=Buffer.from(await(await dom.window.generateMealStickerPdf('Breakfast/Lunch',{widthMm:76.2,heightMm:50.8})).arrayBuffer());
+ const sticker=Buffer.from(await(await dom.window.generateMealStickerPdf('Breakfast/Lunch',[1,2,400],{widthMm:76.2,heightMm:50.8})).arrayBuffer());
  assert.equal(sticker.subarray(0,5).toString(),'%PDF-');assert.ok(sticker.length>1000);assert.deepEqual(errors,[]);
  }finally{dom.window.close();}
 });

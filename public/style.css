@@ -125,10 +125,12 @@ td small{font-size:.875rem}
 /* The plain Breakfast/Lunch sticker as it prints: black on a white label, framed. Its shape is set from the label size,
    and everything inside is sized from the label's width (cqw), as on the printed sticker. */
 .sticker-preview{container-type:inline-size;position:relative;width:min(100%,380px);margin-bottom:22px;background:#fff;color:#000;border-radius:4px}
-.sticker-preview div{position:absolute;inset:2.4cqw;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3.2cqw;border:.5cqw solid #000}
-.sticker-preview img{width:60cqw;filter:brightness(0)}
+.sticker-preview div{position:absolute;inset:2.4cqw;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3.3cqw;border:.5cqw solid #000}
+.sticker-preview img{width:57.6cqw;filter:brightness(0)}
 .sticker-preview strong{font:700 11.2cqw/.8 Helvetica,Arial,sans-serif;white-space:nowrap}
-.sticker-count{max-width:260px}
+.sticker-preview b{font:700 15.2cqw/.74 Helvetica,Arial,sans-serif}
+.sticker-range{display:flex;gap:16px;flex-wrap:wrap}
+.sticker-range label{flex:1;min-width:130px;max-width:200px}
 .helper{background:#16223a;border:1px solid var(--line-soft);padding:16px 20px;border-radius:12px;font-size:1rem;line-height:1.6;color:#c6d2e3}
 .metric-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:20px;margin-bottom:24px}
 .metric{padding:24px 26px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}

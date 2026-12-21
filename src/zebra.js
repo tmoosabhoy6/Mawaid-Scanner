@@ -46,11 +46,9 @@ export function graphicField(image, threshold = 160) {
   const total = rowBytes * height;
   return `^GFA,${total},${total},${rowBytes},${rows.join('')}`;
 }
-// Gap (die-cut) labels, direct thermal, tear-off, label size in dots. ^PQ1 prints one copy of each label;
-// settings.copies (the plain Breakfast/Lunch stickers) has the printer repeat the label itself.
-const copies = settings => Math.min(9999, Math.max(1, Math.floor(settings.copies) || 1));
+// Gap (die-cut) labels, direct thermal, tear-off, label size in dots. ^PQ1 prints one copy of each label.
 export const mediaSetup = settings => `^MNY^MTD^MMT^PON^LH0,0^PW${dots(settings.widthMm)}^LL${dots(settings.heightMm)}`;
-export const labelZpl = (field, settings) => `^XA${mediaSetup(settings)}^MD${tone(settings)}^FO0,0${field}^FS^PQ${copies(settings)}^XZ\n`;
+export const labelZpl = (field, settings) => `^XA${mediaSetup(settings)}^MD${tone(settings)}^FO0,0${field}^FS^PQ1^XZ\n`;
 // Saves the gap-label settings in the printer; ~JC then measures the labels (it feeds one to four).
 export const saveMediaZpl = settings => `^XA${mediaSetup(settings)}^JUS^XZ\n`;
 export const CALIBRATE_ZPL = '~JC';

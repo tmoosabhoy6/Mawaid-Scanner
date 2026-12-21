@@ -1,6 +1,6 @@
 import PDFDocument from 'pdfkit/js/pdfkit.standalone.js';
 import QRCode from 'qrcode/lib/browser.js';
-import { drawLabels, drawSafariLabels, drawMealSticker } from '../src/label-layout.js';
+import { drawLabels, drawSafariLabels, drawMealStickers } from '../src/label-layout.js';
 const mm=n=>n*72/25.4;
 function pdfFor(settings,margin){
  const doc=new PDFDocument({size:[mm(settings.widthMm),mm(settings.heightMm)],margin,autoFirstPage:false});
@@ -19,9 +19,9 @@ window.generateSafariPdf=async(safaris,settings)=>{
  drawSafariLabels(doc,safaris,settings);
  doc.end();return result;
 };
-// The plain "Breakfast/Lunch" sticker: one page, which the printer repeats.
-window.generateMealStickerPdf=async(text,settings)=>{
+// The numbered "Breakfast/Lunch" stickers: one page per serial number.
+window.generateMealStickerPdf=async(text,numbers,settings)=>{
  const {doc,result}=pdfFor(settings,0);
- drawMealSticker(doc,text,settings);
+ drawMealStickers(doc,text,numbers,settings);
  doc.end();return result;
 };

@@ -216,15 +216,14 @@ async function connectPrinter(settings){
 async function sendZpl(printerName,zpl,jobName){
   try{await qz.print(qz.configs.create(printerName,{jobName}),[{type:'raw',format:'command',flavor:'plain',data:zpl}]);}catch(err){throw new Error(`The printer reported a problem (${err?.message||err}). Check that it is on, has labels and is connected, then use Print PDF in Print log.`);}
 }
-// copies above 1 (the plain Breakfast/Lunch stickers) has the printer or its driver repeat the job.
-async function sendToPrinter(bytes,settings,jobName,copies=1){
+async function sendToPrinter(bytes,settings,jobName){
   const printerName=await connectPrinter(settings);
   if(printMethod()==='zpl'){
     await loadZebra();
-    return sendZpl(printerName,await window.mawaidZebra.pdfToZpl(bytes,{...settings,tone:printTone(),copies}),jobName);
+    return sendZpl(printerName,await window.mawaidZebra.pdfToZpl(bytes,{...settings,tone:printTone()}),jobName);
   }
   let binary='';for(const byte of bytes)binary+=String.fromCharCode(byte);
-  const config=qz.configs.create(printerName,{size:{width:settings.widthMm,height:settings.heightMm},units:'mm',colorType:'blackwhite',scaleContent:false,margins:0,jobName,copies});
+  const config=qz.configs.create(printerName,{size:{width:settings.widthMm,height:settings.heightMm},units:'mm',colorType:'blackwhite',scaleContent:false,margins:0,jobName});
   try{await qz.print(config,[{type:'pixel',format:'pdf',flavor:'base64',data:btoa(binary)}]);}catch(err){throw new Error(`The printer reported a problem (${err?.message||err}). Check that it is on, has labels and is connected, then use Print PDF in Print log.`);}
 }
 // Printer tools in Settings: a test sticker, label calibration and stopping a run of stickers.
@@ -262,25 +261,40 @@ async function printSafaris(safaris){
   notify('PDF saved in Print log. Sending to the printer…');
   await printBatch(result.id,'Mawaid Safari stickers');
 }
-// Plain stickers for the Breakfast/Lunch count: the Karbala calligraphy over the words, with no QR code. They are not
-// meal cards, so nothing is saved in Print log. One sticker is drawn and sent once; the printer repeats it.
-const STICKER_TEXT='Breakfast/Lunch';
-async function stickerPdf(settings){await loadPdfLibrary();return window.generateMealStickerPdf(STICKER_TEXT,settings);}
+// Numbered stickers for the Breakfast/Lunch count: the Karbala calligraphy, the words and a serial number, with no QR
+// code. They are not meal cards, so nothing is saved in Print log. Every sticker is its own label, drawn on this
+// computer and sent to the printer a group at a time.
+const STICKER_TEXT='Breakfast/Lunch',STICKER_GROUP=50;
+async function stickerPdf(numbers,settings){await loadPdfLibrary();return window.generateMealStickerPdf(STICKER_TEXT,numbers,settings);}
 async function stickersView(){
   const settings=(await api('/settings')).printer;
-  $('#main').innerHTML=heading('400 stickers','Plain “Breakfast/Lunch” stickers with the Karbala Mualla calligraphy. No QR code.')+`<section class="panel"><div class="sticker-preview" id="stickerPreview" role="img" aria-label="Sticker: Karbala Mualla calligraphy above the words ${STICKER_TEXT}"><div><img src="/brand/karbala-mualla.svg" alt=""><strong>${STICKER_TEXT}</strong></div></div><form class="form" id="stickerForm"><label class="sticker-count">Number of stickers<input name="count" type="number" min="1" max="1000" step="1" value="400" required></label><div class="actions"><button class="primary">${icon('print')}<span>Print stickers</span></button><button type="button" id="stickerPdf">Download PDF</button><button type="button" id="stickerStop">Stop printing</button></div><div class="helper">Press Print once: the ${e(settings.name)} prints every sticker in one run on the ${e(settings.widthMm)} × ${e(settings.heightMm)} mm labels. Load enough labels first. If the roll runs out, enter the number still missing and print again. These stickers are not meal cards: they cannot be scanned and are not listed in Print log.</div></form></section>`;
+  $('#main').innerHTML=heading('400 stickers','“Breakfast/Lunch” stickers with the Karbala Mualla calligraphy, numbered 1 to 400. No QR code.')+`<section class="panel"><div class="sticker-preview" id="stickerPreview" role="img" aria-label="Sticker: Karbala Mualla calligraphy above the words ${STICKER_TEXT} and its number"><div><img src="/brand/karbala-mualla.svg" alt=""><strong>${STICKER_TEXT}</strong><b id="stickerNumber">1</b></div></div><form class="form" id="stickerForm"><div class="sticker-range"><label>From number<input name="from" type="number" min="1" max="9999" step="1" value="1" required></label><label>To number<input name="to" type="number" min="1" max="9999" step="1" value="400" required></label></div><div class="actions"><button class="primary">${icon('print')}<span>Print stickers</span></button><button type="button" id="stickerPdf">Download PDF</button><button type="button" id="stickerStop">Stop printing</button></div><div class="helper">Press Print once: the ${e(settings.name)} prints one sticker for every number, in order, on the ${e(settings.widthMm)} × ${e(settings.heightMm)} mm labels. Load enough labels first and keep this page open until it says every sticker was sent. If the roll runs out or a sticker is spoiled, enter the numbers still missing and print again. These stickers are not meal cards: they cannot be scanned and are not listed in Print log.</div></form></section>`;
   $('#stickerPreview').style.aspectRatio=`${settings.widthMm} / ${settings.heightMm}`;
-  const form=$('#stickerForm');
-  form.onsubmit=ev=>{ev.preventDefault();const count=Number(new FormData(form).get('count'));guard(()=>busy($('button.primary',form),async()=>{
-    if(!Number.isInteger(count)||count<1||count>1000)throw new Error('Enter a number of stickers from 1 to 1,000.');
-    notify('Preparing the sticker…');
-    const bytes=new Uint8Array(await (await stickerPdf(settings)).arrayBuffer());
-    // The printer messages point to Print log, which holds nothing for these stickers.
-    try{await sendToPrinter(bytes,settings,'Mawaid Breakfast/Lunch stickers',count);}catch(err){throw new Error(err.message.replace(/, then use Print PDF in Print log\./,'. Then press Print stickers again.').replace(VIEW_PDF_TIP,'You can also use Download PDF and print it from the computer at 100% scale (Actual size).'));}
-    notify(`${number(count)} sticker${count===1?'':'s'} sent to the Zebra printer. Check the physical stickers.`);
+  const form=$('#stickerForm'),field=name=>Number(new FormData(form).get(name));
+  // The numbers to print, in order: at most 1,000 stickers in one run.
+  const range=()=>{const from=field('from'),to=field('to');if(![from,to].every(n=>Number.isInteger(n)&&n>=1&&n<=9999)||to<from)throw new Error('Enter the first and last sticker number, such as 1 and 400.');if(to-from>=1000)throw new Error('Print up to 1,000 stickers at a time.');return Array.from({length:to-from+1},(_,i)=>from+i);};
+  form.oninput=()=>{$('#stickerNumber').textContent=field('from')||1;};
+  let stopped=false;
+  form.onsubmit=ev=>{ev.preventDefault();guard(()=>busy($('button.primary',form),async()=>{
+    const numbers=range();stopped=false;let sent=0;
+    try{
+      for(let i=0;i<numbers.length&&!stopped;i+=STICKER_GROUP){
+        const group=numbers.slice(i,i+STICKER_GROUP);
+        notify(`Preparing stickers ${group[0]} to ${group.at(-1)}…`);
+        await sendToPrinter(new Uint8Array(await (await stickerPdf(group,settings)).arrayBuffer()),settings,`Mawaid stickers ${group[0]}-${group.at(-1)}`);
+        sent+=group.length;
+      }
+    }catch(err){
+      // The printer messages point to Print log, which holds nothing for these stickers.
+      const message=err.message.replace(/, then use Print PDF in Print log\./,'.').replace(VIEW_PDF_TIP,'You can also use Download PDF and print it from the computer at 100% scale (Actual size).');
+      throw new Error(sent?`Stickers ${numbers[0]} to ${numbers[sent-1]} were sent, then: ${message} Print again from number ${numbers[sent]}.`:message);
+    }
+    if(stopped)return notify(sent<numbers.length?`Stopped. Stickers ${numbers[0]} to ${numbers[sent-1]} had been sent; the next number is ${numbers[sent]}.`:'Stop sent: the printer drops every label still in its memory.');
+    notify(`Stickers ${numbers[0]} to ${numbers.at(-1)} sent to the Zebra printer (${number(sent)}). Check the physical stickers.`);
   }));};
-  $('#stickerPdf').onclick=ev=>guard(()=>busy(ev.currentTarget,async()=>{const url=URL.createObjectURL(await stickerPdf(settings)),link=document.createElement('a');link.href=url;link.download='breakfast-lunch-sticker.pdf';link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}));
-  $('#stickerStop').onclick=ev=>guard(()=>busy(ev.currentTarget,async()=>notify(await printerTool('stop'))));
+  $('#stickerPdf').onclick=()=>guard(()=>busy($('#stickerPdf'),async()=>{const numbers=range();notify('Preparing the PDF…');const url=URL.createObjectURL(await stickerPdf(numbers,settings)),link=document.createElement('a');link.href=url;link.download=`breakfast-lunch-stickers-${numbers[0]}-${numbers.at(-1)}.pdf`;link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}));
+  // Stop ends the run on this page first, then drops what the printer still holds.
+  $('#stickerStop').onclick=()=>{stopped=true;guard(()=>busy($('#stickerStop'),async()=>notify(await printerTool('stop'))));};
 }
 const printKind = kind => ({ replacement:'Replacement', safari:'Safari stickers' }[kind]||'New cards');
 const printStatus = { generated:'PDF saved', awaiting_pdf:'Waiting for PDF', sent_to_printer:'Sent to printer', printer_error:'Printer error', pdf_cleared:'PDF cleared' };
