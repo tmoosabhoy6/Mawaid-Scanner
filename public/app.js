@@ -25,6 +25,7 @@ const ICONS={
   prints:'<path d="M7 9V4h10v5"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v6H7z"/>',
   logs:'<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M4 12h16"/>',
   summary:'<path d="M4 20h16M7 16v-5M12 16V7M17 16v-8"/>',
+  stickers:'<rect x="3" y="6" width="14" height="10" rx="2"/><path d="M7 19h12a2 2 0 0 0 2-2V10M7 11h6"/>',
   settings:'<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
   qr:'<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2M20 14v6h-6M17 17v3"/>',
   camera:'<path d="M3 8.5A2.5 2.5 0 0 1 5.5 6h1.8l1.7-2h6l1.7 2h1.8A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/><circle cx="12" cy="12.5" r="3.5"/>',
@@ -72,7 +73,7 @@ function login() {
   $('#app').innerHTML = `<div class="login">${brand}<section class="panel"><h1>Mawaid printing system</h1><p>Sign in as Administrator to manage tours and print meal cards.</p><form id="loginForm"><label>Administrator password<input name="password" type="password" autocomplete="current-password" required autofocus></label><div class="error" id="loginError" role="alert"></div><button class="primary">Sign in</button></form><small>Cards are checked against each stay’s dates, in Karbala time.</small></section></div>`;
   $('#loginForm').onsubmit = async event => { event.preventDefault(); const f = new FormData(event.target); await busy($('button',event.target),async()=>{try { const data = await api('/login',Object.fromEntries(f)); role=data.role; await route(); } catch(err) { $('#loginError').textContent=err.message; } }); };
 }
-const navs = [['tours','Tours'],['generate','Add tour'],['prints','Print log'],['logs','Scan log'],['summary','Daily summary'],['settings','Settings']];
+const navs = [['tours','Tours'],['generate','Add tour'],['stickers','400 stickers'],['prints','Print log'],['logs','Scan log'],['summary','Daily summary'],['settings','Settings']];
 async function shell(view) {
   await stopScanner(); currentView=view; clearInterval(viewTimer); viewTimer=null;
   if($('#peopleDialog').open)$('#peopleDialog').close();
@@ -87,7 +88,7 @@ async function route(){
   if(location.pathname==='/scanner')return scannerView();
   if(!role)return;
   const view=location.hash.slice(1)||'tours'; await shell(view);
-  await guard(async()=>{await ({tours:toursView,generate:generateView,prints:printsView,logs:logsView,summary:summaryView,settings:settingsView}[view]||toursView)();});
+  await guard(async()=>{await ({tours:toursView,generate:generateView,stickers:stickersView,prints:printsView,logs:logsView,summary:summaryView,settings:settingsView}[view]||toursView)();});
 }
 window.addEventListener('hashchange',route);
 // The saved PDF of a tour's or Safari card's last print job, or where to finish it.
@@ -215,14 +216,15 @@ async function connectPrinter(settings){
 async function sendZpl(printerName,zpl,jobName){
   try{await qz.print(qz.configs.create(printerName,{jobName}),[{type:'raw',format:'command',flavor:'plain',data:zpl}]);}catch(err){throw new Error(`The printer reported a problem (${err?.message||err}). Check that it is on, has labels and is connected, then use Print PDF in Print log.`);}
 }
-async function sendToPrinter(bytes,settings,jobName){
+// copies above 1 (the plain Breakfast/Lunch stickers) has the printer or its driver repeat the job.
+async function sendToPrinter(bytes,settings,jobName,copies=1){
   const printerName=await connectPrinter(settings);
   if(printMethod()==='zpl'){
     await loadZebra();
-    return sendZpl(printerName,await window.mawaidZebra.pdfToZpl(bytes,{...settings,tone:printTone()}),jobName);
+    return sendZpl(printerName,await window.mawaidZebra.pdfToZpl(bytes,{...settings,tone:printTone(),copies}),jobName);
   }
   let binary='';for(const byte of bytes)binary+=String.fromCharCode(byte);
-  const config=qz.configs.create(printerName,{size:{width:settings.widthMm,height:settings.heightMm},units:'mm',colorType:'blackwhite',scaleContent:false,margins:0,jobName});
+  const config=qz.configs.create(printerName,{size:{width:settings.widthMm,height:settings.heightMm},units:'mm',colorType:'blackwhite',scaleContent:false,margins:0,jobName,copies});
   try{await qz.print(config,[{type:'pixel',format:'pdf',flavor:'base64',data:btoa(binary)}]);}catch(err){throw new Error(`The printer reported a problem (${err?.message||err}). Check that it is on, has labels and is connected, then use Print PDF in Print log.`);}
 }
 // Printer tools in Settings: a test sticker, label calibration and stopping a run of stickers.
@@ -259,6 +261,26 @@ async function printSafaris(safaris){
   pendingSafariJob=null;
   notify('PDF saved in Print log. Sending to the printer…');
   await printBatch(result.id,'Mawaid Safari stickers');
+}
+// Plain stickers for the Breakfast/Lunch count: the Karbala calligraphy over the words, with no QR code. They are not
+// meal cards, so nothing is saved in Print log. One sticker is drawn and sent once; the printer repeats it.
+const STICKER_TEXT='Breakfast/Lunch';
+async function stickerPdf(settings){await loadPdfLibrary();return window.generateMealStickerPdf(STICKER_TEXT,settings);}
+async function stickersView(){
+  const settings=(await api('/settings')).printer;
+  $('#main').innerHTML=heading('400 stickers','Plain “Breakfast/Lunch” stickers with the Karbala Mualla calligraphy. No QR code.')+`<section class="panel"><div class="sticker-preview" id="stickerPreview" role="img" aria-label="Sticker: Karbala Mualla calligraphy above the words ${STICKER_TEXT}"><div><img src="/brand/karbala-mualla.svg" alt=""><strong>${STICKER_TEXT}</strong></div></div><form class="form" id="stickerForm"><label class="sticker-count">Number of stickers<input name="count" type="number" min="1" max="1000" step="1" value="400" required></label><div class="actions"><button class="primary">${icon('print')}<span>Print stickers</span></button><button type="button" id="stickerPdf">Download PDF</button><button type="button" id="stickerStop">Stop printing</button></div><div class="helper">Press Print once: the ${e(settings.name)} prints every sticker in one run on the ${e(settings.widthMm)} × ${e(settings.heightMm)} mm labels. Load enough labels first. If the roll runs out, enter the number still missing and print again. These stickers are not meal cards: they cannot be scanned and are not listed in Print log.</div></form></section>`;
+  $('#stickerPreview').style.aspectRatio=`${settings.widthMm} / ${settings.heightMm}`;
+  const form=$('#stickerForm');
+  form.onsubmit=ev=>{ev.preventDefault();const count=Number(new FormData(form).get('count'));guard(()=>busy($('button.primary',form),async()=>{
+    if(!Number.isInteger(count)||count<1||count>1000)throw new Error('Enter a number of stickers from 1 to 1,000.');
+    notify('Preparing the sticker…');
+    const bytes=new Uint8Array(await (await stickerPdf(settings)).arrayBuffer());
+    // The printer messages point to Print log, which holds nothing for these stickers.
+    try{await sendToPrinter(bytes,settings,'Mawaid Breakfast/Lunch stickers',count);}catch(err){throw new Error(err.message.replace(/, then use Print PDF in Print log\./,'. Then press Print stickers again.').replace(VIEW_PDF_TIP,'You can also use Download PDF and print it from the computer at 100% scale (Actual size).'));}
+    notify(`${number(count)} sticker${count===1?'':'s'} sent to the Zebra printer. Check the physical stickers.`);
+  }));};
+  $('#stickerPdf').onclick=ev=>guard(()=>busy(ev.currentTarget,async()=>{const url=URL.createObjectURL(await stickerPdf(settings)),link=document.createElement('a');link.href=url;link.download='breakfast-lunch-sticker.pdf';link.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}));
+  $('#stickerStop').onclick=ev=>guard(()=>busy(ev.currentTarget,async()=>notify(await printerTool('stop'))));
 }
 const printKind = kind => ({ replacement:'Replacement', safari:'Safari stickers' }[kind]||'New cards');
 const printStatus = { generated:'PDF saved', awaiting_pdf:'Waiting for PDF', sent_to_printer:'Sent to printer', printer_error:'Printer error', pdf_cleared:'PDF cleared' };

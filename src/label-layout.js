@@ -227,3 +227,17 @@ export function drawSafariLabels(doc, safaris, settings) {
     captioned(doc, 'PAX', pax, x, rows.pax, width * .62, small * 1.15);
   }
 }
+// Plain meal sticker: the Karbala calligraphy over one line of large text ("Breakfast/Lunch"), inside the meal card's
+// frame. No QR code, so it is not a meal card and is never scanned. One page; the printer repeats it (see zebra.js).
+export function drawMealSticker(doc, text, settings) {
+  const { widthMm = 76.2, heightMm = 50.8 } = settings;
+  const w = mm(widthMm), h = mm(heightMm), inset = onDots(mm(2)), pad = inset + mm(2.5), gap = mm(3);
+  doc.addPage();
+  doc.lineWidth(LINE).strokeColor(INK).rect(inset, inset, w - inset * 2, h - inset * 2).stroke();
+  // The text is as large as fits the width, and never more than a third of the height; the calligraphy takes the rest.
+  const size = Math.min(sizeFor(doc, 'Helvetica-Bold', text, w - pad * 2, mm(16)), (h - pad * 2) / 3);
+  const artW = Math.min(w * .6, (h - pad * 2 - gap - size * DIGIT_HEIGHT) * ART.width / ART.height);
+  const top = (h - artW * ART.height / ART.width - gap - size * DIGIT_HEIGHT) / 2;
+  const y = top + drawArt(doc, (w - artW) / 2, top, artW) + gap;
+  bold(doc, 'Helvetica-Bold', size).text(text, pad, y - (doc._font.ascender / 1000 - DIGIT_HEIGHT) * size, { ...BOLD, width: w - pad * 2, align: 'center', lineBreak: false });
+}

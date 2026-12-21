@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { makeLabels, makeSafariLabels } from '../src/labels.js';
+import { makeLabels, makeSafariLabels, makeMealSticker } from '../src/labels.js';
 import { graphicField, labelZpl, pdfToZpl, testZpl, saveMediaZpl, dots } from '../src/zebra.js';
 import { decodeLabels, blackDots } from './zpl-decode.js';
 const settings = { widthMm: 76.2, heightMm: 50.8 }, fonts = { standardFontDataUrl: new URL('../node_modules/pdfjs-dist/standard_fonts/', import.meta.url).pathname };
@@ -32,6 +32,15 @@ test('each 3 × 2 inch sticker becomes one gap-sensed, direct-thermal ZPL label 
     }
   }
   assert.ok(cards.length < 2 * 40000, `a label is ${cards.length / 2} characters`);
+});
+test('plain Breakfast/Lunch sticker: one label sent once, repeated by the printer', async () => {
+  const pdf = new Uint8Array(await makeMealSticker('Breakfast/Lunch', settings));
+  const zpl = await pdfToZpl(pdfjs, pdf, { ...settings, copies: 400 }, fonts);
+  assert.match(zpl, /^\^XA\^MNY\^MTD\^MMT\^PON\^LH0,0\^PW609\^LL406\^MD0\^FO0,0\^GFA,31262,31262,77,[^^]+\^FS\^PQ400\^XZ\n$/);
+  const [label] = decodeLabels(zpl), share = blackDots(label) / (609 * 406);
+  assert.ok(share > .05 && share < .4, `${(share * 100).toFixed(1)}% of dots are black`);
+  // A missing or nonsense count still prints exactly one.
+  for (const copies of [undefined, 0, -3, 'x']) assert.match(labelZpl('', { ...settings, copies }), /\^PQ1\^XZ\n$/);
 });
 test('printer tools: test sticker, saved gap-label settings', () => {
   assert.match(testZpl(settings), /^\^XA\^MNY\^MTD\^MMT\^PON\^LH0,0\^PW609\^LL406\^MD0\^FO8,8\^GB593,390,4\^FS.*Mawaid printer test.*\^PQ1\^XZ\n$/);

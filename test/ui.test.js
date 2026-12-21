@@ -124,6 +124,31 @@ test('scanner camera shows dinner at 7:22 pm and toggles on and off',async()=>{
  }finally{dom?.window.close();f.close();}
 });
 
+test('400 stickers: one press sends the Breakfast/Lunch sticker once with 400 copies, and nothing is saved',async()=>{
+ const f=await fixture();let dom;try{
+ dom=domFor(f,'/#stickers');const w=dom.window,d=w.document,drawn=[],sent=[];
+ w.generateMealStickerPdf=async(text,settings)=>{drawn.push({text,settings});return new w.Blob(['%PDF-test\n%%EOF\n']);};
+ w.mawaidZebra={pdfToZpl:async(bytes,settings)=>`^XA^PQ${settings.copies}^XZ`,CANCEL_ZPL:'~JA'};
+ w.qz={websocket:{isActive:()=>true},printers:{find:async name=>name},configs:{create:(printer,options)=>({printer,options})},print:async(config,data)=>{sent.push({config,data});}};
+ const append=d.head.appendChild.bind(d.head);
+ d.head.appendChild=element=>{const result=append(element);if(/\/vendor\/(pdf|zebra)\.js$/.test(element.src||''))queueMicrotask(()=>element.onload());return result;};
+ await waitFor(()=>d.querySelector('#stickerForm'));
+ assert.equal(d.querySelector('.nav a.active').textContent,'400 stickers');
+ const form=d.querySelector('#stickerForm'),count=form.querySelector('[name=count]');assert.equal(count.value,'400');
+ submit(w,form);await waitFor(()=>sent.length===1);
+ assert.equal(drawn[0].text,'Breakfast/Lunch');assert.equal(drawn[0].settings.widthMm,76.2);
+ assert.equal(sent[0].data.length,1);assert.equal(sent[0].data[0].type,'raw');assert.equal(sent[0].data[0].data,'^XA^PQ400^XZ');
+ await waitFor(()=>/400 stickers sent/.test(d.querySelector('#notice').textContent));
+ // The printer driver method repeats the PDF itself.
+ w.localStorage.setItem('mawaidPrintMethod','driver');count.value='150';submit(w,form);await waitFor(()=>sent.length===2);
+ assert.equal(sent[1].config.options.copies,150);assert.equal(sent[1].data[0].format,'pdf');
+ // Stop drops whatever the printer still holds; a count outside 1 to 1,000 prints nothing.
+ d.querySelector('#stickerStop').click();await waitFor(()=>sent.length===3);assert.equal(sent[2].data[0].data,'~JA');
+ count.value='0';submit(w,form);await waitFor(()=>/from 1 to 1,000/.test(d.querySelector('#notice').textContent));assert.equal(sent.length,3);
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM batches').get().n,0);
+ }finally{dom?.window.close();f.close();}
+});
+
 test('Safari: added without any required field, saved in Print log and printed without a QR code',async()=>{
  const f=await fixture();let dom;try{
  dom=domFor(f,'/#generate');const w=dom.window,d=w.document,printed=[];
