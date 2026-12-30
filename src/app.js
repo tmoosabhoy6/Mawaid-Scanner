@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { openDatabase, transaction } from './db.js';
 import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, isGroupOffice, TIME_ZONE, START_DATE } from './rules.js';
 import { makeLabels } from './labels.js';
+import { withRoutes } from './nkerp.js';
 import { tourList, safariList, scanLogQuery, gateCountQuery, gateCounts, BATCH_LIST_SQL } from './list-queries.js';
 import { ISSUED_SQL, PARTY_SQL, VOIDED_SQL } from './tour-list.js';
 import { SUMMARY_SQL, GATE_SUMMARY_SQL, summaryWithGates, tourReportQuery } from './summary.js';
@@ -76,7 +77,7 @@ export function createApp(options = {}) {
     const arrival = String(req.query.arrival || ''), q = String(req.query.q || '').slice(0,150), sort = String(req.query.sort || ''), status = String(req.query.status || '');
     const query = tourList({ arrival, q: q.toLowerCase(), sort, status });
     const rows = db.prepare(query.sql).all(...query.params);
-    res.json(rows);
+    res.json(req.query.routes ? withRoutes(rows, getSetting('nkerp', null)?.visits) : rows);
   });
   app.post('/api/tours', auth, (req, res) => {
     let t; try { t = validateTour(req.body, { manual: true }); } catch (e) { throw fail(e.message); }

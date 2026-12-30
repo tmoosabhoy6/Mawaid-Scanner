@@ -249,3 +249,28 @@ export function drawMealStickers(doc, text, numbers, settings) {
     drawNumber(doc, String(number), w / 2, y + size * DIGIT_HEIGHT + gap, numberSize);
   }
 }
+// Arrival slip: the cover of one tour's bundle of cards, which the office used to write by hand. No QR code.
+// A tour with no route in NKERP gets a line to write it on.
+export function drawArrivalSlips(doc, tours, settings) {
+  const { widthMm = 76.2, heightMm = 50.8 } = settings, font = 'Helvetica-Bold';
+  const w = mm(widthMm), h = mm(heightMm), inset = onDots(mm(2)), pad = inset + mm(2.2), W = w - pad * 2;
+  const captionW = W * .36, x = pad + captionW, valueW = W - captionW, row = (h - pad * 2) / 6;
+  const captionSize = sizeFor(doc, font, 'Tour Operator: ', captionW, row * .6), max = row * .85, small = Math.min(row * .55, valueW * .09);
+  // Text centred on centerY by the height of its capitals, over as many lines as it takes.
+  const centred = (text, left, centerY, width, size, height) => {
+    bold(doc, font, size); const line = doc.currentLineHeight(true), lines = Math.round(Math.min(height, doc.heightOfString(text, { width })) / line);
+    doc.text(text, left, centerY - ((lines - 1) * line + DIGIT_HEIGHT * size) / 2, { ...BOLD, width, height, ellipsis: true });
+  };
+  for (const t of tours) {
+    doc.addPage();
+    doc.lineWidth(LINE).strokeColor(INK).rect(inset, inset, w - inset * 2, h - inset * 2).stroke();
+    let top = pad;
+    // The operator's name has the height of two rows, so a long name wraps instead of shrinking out of sight.
+    for (const [caption, value, rows] of [['Arrival Route', t.route, 1], ['Arrival Date', shortDate(t.arrival, true), 1], ['Tour ID', t.tour_id || '—', 1], ['Tour Operator', t.office, 2], ['Pax Count', String(t.pax), 1]]) {
+      const centerY = top + row * rows / 2; top += row * rows;
+      bold(doc, font, captionSize).text(`${caption}:`, pad, centerY - DIGIT_HEIGHT * captionSize / 2, { ...BOLD, lineBreak: false });
+      if (!value) { doc.moveTo(x, centerY + row * .3).lineTo(x + valueW, centerY + row * .3).lineWidth(LINE).strokeColor(INK).stroke(); continue; }
+      centred(value, x, centerY, valueW, Math.max(small, sizeFor(doc, font, value, valueW * .98, max)), row * rows);
+    }
+  }
+}

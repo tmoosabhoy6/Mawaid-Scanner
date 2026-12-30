@@ -1,6 +1,6 @@
 import PDFDocument from 'pdfkit/js/pdfkit.standalone.js';
 import QRCode from 'qrcode/lib/browser.js';
-import { drawLabels, drawSafariLabels, drawMealStickers } from '../src/label-layout.js';
+import { drawLabels, drawSafariLabels, drawMealStickers, drawArrivalSlips } from '../src/label-layout.js';
 const mm=n=>n*72/25.4;
 function pdfFor(settings,margin){
  const doc=new PDFDocument({size:[mm(settings.widthMm),mm(settings.heightMm)],margin,autoFirstPage:false});
@@ -23,5 +23,11 @@ window.generateSafariPdf=async(safaris,settings)=>{
 window.generateMealStickerPdf=async(text,numbers,settings)=>{
  const {doc,result}=pdfFor(settings,0);
  drawMealStickers(doc,text,numbers,settings);
+ doc.end();return result;
+};
+// Arrival slips: one page per tour.
+window.generateArrivalSlipPdf=async(tours,settings)=>{
+ const {doc,result}=pdfFor(settings,0);
+ drawArrivalSlips(doc,tours,settings);
  doc.end();return result;
 };

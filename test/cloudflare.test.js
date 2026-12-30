@@ -572,7 +572,7 @@ test('Cloudflare: migration 0008 numbers people printed earlier without touching
 
 test('Cloudflare: a tour arriving in Karbala at night, on the next day\'s Pehli, eats dinner the day it arrives (NKERP)',async()=>{
  // NKERP as it answered for 26/2291 on 20 November 2026: Karbala arrival 8:45 pm, departure 25 November.
- const visit={Id:59519000,TourId:428790700,ArrivalDate:'2026-11-20T20:45:00',DepartureDate:'2026-11-25T08:00:00',Tour:{ReferenceNo:'NKERP/TOUR/2026/2291',PaxCount:2}};
+ const visit={Id:59519000,TourId:428790700,ArrivalDate:'2026-11-20T20:45:00',DepartureDate:'2026-11-25T08:00:00',Tour:{ReferenceNo:'NKERP/TOUR/2026/2291',PaxCount:2,EntryPortName:'Saffan',TransportItinerary:[{ArrivalDateTimeZone:'2026-11-20T20:45:00'}]}};
  let nkerpUp=true;const seen=[];
  const nkerp=async request=>{
   const path=new URL(request.url).pathname;seen.push(path);
@@ -597,7 +597,10 @@ test('Cloudflare: a tour arriving in Karbala at night, on the next day\'s Pehli,
  const worker=await f.mf.getWorker();
  await worker.scheduled({scheduledTime:new Date('2026-11-20T17:00:00Z'),cron:'*/10 * * * *'});
  const stored=JSON.parse((await f.db.prepare("SELECT value FROM settings WHERE key='nkerp'").first()).value);
- assert.deepEqual(stored.visits,[['26/2291','2026-11-20T20:45','2026-11-25']]);
+ assert.deepEqual(stored.visits,[['26/2291','2026-11-20T20:45','2026-11-25','Saffan']]);
+ // Arrival slips read each tour's route with the list; the ordinary list does not carry it.
+ assert.deepEqual((await f.call('/tours?arrival=2026-11-20&routes=1')).data.map(t=>[t.tour_id,t.office,t.pax,t.route]),[['26/2291','FH Mumbai',2,'Saffan']]);
+ assert.ok(!('route' in (await f.call('/tours?arrival=2026-11-20')).data[0]));
  assert.equal(JSON.parse((await f.db.prepare("SELECT value FROM settings WHERE key='syncRequestedAt'").first()).value),'2026-11-20T17:00:00.000Z');
  assert.ok(seen.some(p=>p.endsWith('/api/accounts/Login')));
  const sealed=(await f.db.prepare("SELECT value FROM settings WHERE key='nkerpSession'").first()).value;assert.equal(sealed.includes('abc'),false);

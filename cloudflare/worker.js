@@ -5,7 +5,7 @@ import { STICKER_BASE_SQL, TYPED_SQL, assignStickers, typedCard, typedParams, st
 import { SUMMARY_SQL, GATE_SUMMARY_SQL, summaryWithGates, tourReportQuery } from '../src/summary.js';
 import { offlineData } from '../src/offline.js';
 import { planSync, skippedWarning, heldTourIds, keptStays } from '../src/sync-plan.js';
-import { nkerpArrivals, readVisits, storedMoves } from '../src/nkerp.js';
+import { nkerpArrivals, readVisits, storedMoves, withRoutes } from '../src/nkerp.js';
 import { hash, randomToken, equal, seal, unseal } from './crypto.js';
 import { tourList, safariList, scanLogQuery, gateCountQuery, gateCounts, BATCH_LIST_SQL } from '../src/list-queries.js';
 import { ISSUED_SQL, PARTY_SQL, VOIDED_SQL } from '../src/tour-list.js';
@@ -90,7 +90,9 @@ export async function handleRequest(request,env,clock=()=>new Date()){
  }
  if(path==='/api/tours'&&method==='GET'){
   const arrival=url.searchParams.get('arrival')||'',q=(url.searchParams.get('q')||'').slice(0,150).toLowerCase(),sort=url.searchParams.get('sort')||'',status=url.searchParams.get('status')||'';
-  const query=tourList({arrival,q,sort,status});return json(await all(db,query.sql,...query.params));
+  const query=tourList({arrival,q,sort,status}),rows=await all(db,query.sql,...query.params);
+  // Arrival slips ask for each tour's route; the list on screen does not, so it never reads the NKERP visits.
+  return json(url.searchParams.get('routes')?withRoutes(rows,(await getSetting(db,'nkerp',null))?.visits):rows);
  }
  if(path==='/api/tours'&&method==='POST'){
   let t;try{t=validateTour(await boundedBody(request,8192),{manual:true});}catch(e){throw fail(e.message);}

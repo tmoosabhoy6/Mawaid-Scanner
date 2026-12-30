@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { visitsFromRows, nkerpArrivals, readVisits, addDays, VISIT_LISTS, storedMoves } from '../src/nkerp.js';
+import { visitsFromRows, nkerpArrivals, readVisits, addDays, VISIT_LISTS, storedMoves, withRoutes } from '../src/nkerp.js';
 
 // Rows shaped like NKERP's Karbala visit lists (live examples from November 2026, trimmed).
 export const row = (ref, arrival, departure, extra = {}) => ({ Id: Math.floor(Math.random() * 1e9), TourId: Number(ref.split('/').pop()) + 428000000,
@@ -10,7 +10,27 @@ test('NKERP rows become [tour ID, Karbala arrival time, departure date], dedupli
   const rows = [row('2291', '2026-11-20T20:45:00', '2026-11-25T08:00:00'), row('2291', '2026-11-20T20:45:00', '2026-11-25T08:00:00'),
     row('3389', '2026-11-20T00:35:00', '2026-11-29T08:00:00'), { ArrivalDate: '2026-11-20T10:00:00', DepartureDate: '2026-11-21T10:00:00', Tour: { ReferenceNo: 'other' } },
     row('1', null, '2026-11-25T08:00:00'), row('2', '2026-11-25T08:00:00', '2026-11-20T08:00:00')];
-  assert.deepEqual(visitsFromRows(rows), [['26/2291', '2026-11-20T20:45', '2026-11-25'], ['26/3389', '2026-11-20T00:35', '2026-11-29']]);
+  assert.deepEqual(visitsFromRows(rows), [['26/2291', '2026-11-20T20:45', '2026-11-25', ''], ['26/3389', '2026-11-20T00:35', '2026-11-29', '']]);
+});
+
+test('the route is the entry port on the day a group enters Iraq, Subvenue after another city, and never guessed', () => {
+  const route = (port, ...entered) => visitsFromRows([row('1652', '2026-12-30T15:05:00', '2027-01-03T08:00:00', { Tour: { ReferenceNo: 'NKERP/TOUR/2026/1652', EntryPortName: port, TransportItinerary: entered.map(ArrivalDateTimeZone => ({ ArrivalDateTimeZone })) } })])[0][3];
+  assert.equal(route('Najaf Airport', '2026-12-30T15:05:00'), 'Najaf Airport');
+  assert.equal(route('Baghdad Airport', '2026-12-20T10:00:00', '2026-12-30T15:05:00'), 'Baghdad Airport');
+  assert.equal(route('Saffan', '2026-12-30T15:05:00'), 'Saffan');
+  assert.equal(route('Najaf Airport', '2026-12-27T15:05:00'), 'Subvenue');
+  assert.equal(route('Saffan', '2026-12-27T15:05:00'), 'Subvenue');
+  assert.equal(route('Najaf Airport'), '');
+  assert.equal(route(null, '2026-12-30T15:05:00'), '');
+});
+
+test('withRoutes takes the visit that overlaps the stay, nearest its arrival', () => {
+  const visits = [['26/1652', '2026-12-20T10:00', '2026-12-23', 'Saffan'], ['26/1652', '2026-12-26T09:00', '2026-12-30', 'Subvenue'], ['26/1652', '2026-12-30T15:05', '2027-01-03', 'Najaf Airport'], ['26/11', '2026-12-30T15:05', '2027-01-03']];
+  const stay = (tour_id, arrival = '2026-12-30', departure = '2027-01-03') => ({ tour_id, arrival, departure });
+  assert.deepEqual(withRoutes([stay('26/1652'), stay('1652'), stay('26/1652', '2026-12-20', '2026-12-24'), stay('26/1652', '2027-02-01', '2027-02-03'), stay('25/1652'), stay('26/11'), stay(null)], visits).map(t => t.route),
+    ['Najaf Airport', 'Najaf Airport', 'Saffan', '', '', '', '']);
+  // Before NKERP has been read there are no visits.
+  assert.equal(withRoutes([stay('26/1652')], undefined)[0].route, '');
 });
 
 test('A tour that reached Karbala the evening before its Pehli starts its stay on the arrival day', () => {
@@ -77,7 +97,7 @@ test('readVisits signs in again once when the kept session has expired, and repo
   const nk = fakeNkerp({ rows: { [VISIT_LISTS[0]]: [row('2291', '2026-11-20T20:45:00', '2026-11-25T08:00:00')] } });
   const stale = { cookies: [['.ASPXAUTH', 'old'], ['GroupId', '13'], ['UserId', '77']], userId: 77 };
   const read = await readVisits({ loginId: 'id', password: 'pw', session: stale, today: '2026-11-21', fetcher: nk.fetcher });
-  assert.deepEqual(read.visits, [['26/2291', '2026-11-20T20:45', '2026-11-25']]);
+  assert.deepEqual(read.visits, [['26/2291', '2026-11-20T20:45', '2026-11-25', '']]);
   assert.deepEqual(nk.calls.map(c => c.path).slice(0, 3), [VISIT_LISTS[0], 'api/accounts/Login', 'api/user/GetSectionIdByGroupId/13']);
   assert.ok(read.session.cookies.some(([k, v]) => k === '.ASPXAUTH' && v === 's1'));
   await assert.rejects(readVisits({ loginId: 'id', password: 'wrong', today: '2026-11-21', fetcher: fakeNkerp().fetcher }), /sign-in failed/);

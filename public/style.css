@@ -108,6 +108,7 @@ td small{font-size:.875rem}
 .empty h2{color:var(--text)}
 .empty p{margin:0 auto}
 .tablebar{display:flex;justify-content:space-between;gap:16px;align-items:center;padding-bottom:18px}
+.tablebar .heading-actions{flex:0 1 auto}
 .tablebar .count{font-size:1.0625rem;color:var(--muted)}
 .tablebar .need{display:block;font-size:.9375rem;color:var(--amber-text);margin-top:2px}
 .tablebar .need:empty{display:none}

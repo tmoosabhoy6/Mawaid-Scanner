@@ -101,7 +101,7 @@ function printLogCell(t){
 // After Add tour, the Tours page opens on the new tour's arrival day so it is on screen ready to print.
 let nextToursArrival=null;
 async function toursView(){
-  $('#main').innerHTML=heading('Tours','Find an arrival date, select your tours, and print their meal cards.',`<div class="heading-actions">${dayStepper()}<button class="primary" id="newTour">${icon('generate')}Add tour</button></div>`)+`<section class="panel"><form class="filters" id="tourFilters"><label class="narrow">Arrival date<input type="date" name="arrival" value="${today()}"></label><label class="wide">Tour ID, ITS or office<input name="q" type="search" placeholder="Search every date…"></label><label class="narrow">Show<select name="status"><option value="">All tours</option><option value="unprinted">Not printed</option><option value="printed">Printed</option></select></label><label class="narrow">Sort by<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="tour">Tour ID</option></select></label><button type="reset">Reset</button></form></section><section class="panel"><div class="tablebar"><div><span id="tourCount" class="count">Loading…</span><span id="tourNeed" class="need"></span></div><button class="primary" id="printSelected" disabled>${icon('print')}<span>Print selected</span></button></div><div class="tablewrap" id="tourTable"></div></section>`;
+  $('#main').innerHTML=heading('Tours','Find an arrival date, select your tours, and print their meal cards.',`<div class="heading-actions">${dayStepper()}<button class="primary" id="newTour">${icon('generate')}Add tour</button></div>`)+`<section class="panel"><form class="filters" id="tourFilters"><label class="narrow">Arrival date<input type="date" name="arrival" value="${today()}"></label><label class="wide">Tour ID, ITS or office<input name="q" type="search" placeholder="Search every date…"></label><label class="narrow">Show<select name="status"><option value="">All tours</option><option value="unprinted">Not printed</option><option value="printed">Printed</option></select></label><label class="narrow">Sort by<select name="sort"><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="tour">Tour ID</option></select></label><button type="reset">Reset</button></form></section><section class="panel"><div class="tablebar"><div><span id="tourCount" class="count">Loading…</span><span id="tourNeed" class="need"></span></div><div class="heading-actions"><button id="printSlips" disabled>${icon('print')}<span>Print arrival slips</span></button><button class="primary" id="printSelected" disabled>${icon('print')}<span>Print selected</span></button></div></div><div class="tablewrap" id="tourTable"></div></section>`;
   $('#newTour').onclick=()=>location.hash='generate';
   const arrivalInput=$('#tourFilters [name=arrival]');
   if(nextToursArrival){arrivalInput.value=nextToursArrival;nextToursArrival=null;}
@@ -127,6 +127,10 @@ async function toursView(){
     const waiting=tours.filter(t=>t.issued<t.pax),left=waiting.reduce((s,t)=>s+cardsLeft(t),0);
     $('#tourNeed').textContent=tours.length?waiting.length?`${number(waiting.length)} still need${waiting.length===1?'s':''} ${number(left)} card${left===1?'':'s'}`:'Every card printed':'';
     $('#tourNeed').classList.toggle('done',!!tours.length&&!waiting.length);
+    // One slip for every tour listed, printed cards or not: a day's arrivals, or the tours a search finds.
+    const slips=$('#printSlips');slips.disabled=!tours.length||!(params.get('arrival')||searching);
+    $('span',slips).textContent=slips.disabled?'Print arrival slips':`Print ${number(tours.length)} arrival slip${tours.length===1?'':'s'}`;
+    slips.onclick=()=>guard(()=>busy(slips,()=>printSlips(params)));
     $('#tourTable').innerHTML=rows.length?`<table class="tours"><thead><tr><th><input type="checkbox" id="allTours" aria-label="Select all unprinted tours" title="Select every tour that still needs cards"></th><th>Tour ID</th><th>ITS</th><th>Office</th><th>Stay</th><th class="num">PAX</th><th>Cards</th><th><span class="sr">Actions</span></th></tr></thead><tbody>${rows.map(r=>r.safari?safariRow(r):tourRow(r)).join('')}</tbody></table>`:params.get('arrival')||params.get('q')||params.get('status')?`<div class="empty"><h2>No tours match</h2><p>${params.get('arrival')&&!searching?`No tours arrive on ${e(dayFormat(params.get('arrival'),{weekday:'long',day:'numeric',month:'long'}))}. Try the next day, or clear the arrival date to see every tour.`:'Change the filters, or clear the arrival date to see every tour.'}</p></div>`:`<div class="empty"><h2>No tours to show</h2><p>Add a tour, or connect your Google Sheet in Settings.</p></div>`;
     // The print button says how many tours and cards the selection holds.
     const update=()=>{const picked=$$('.tour-check:checked'),stickers=$$('.safari-check:checked').length,cards=picked.reduce((s,c)=>s+Number(c.dataset.left||0),0),parts=[picked.length?`${number(cards)} card${cards===1?'':'s'}`:'',stickers?`${number(stickers)} sticker${stickers===1?'':'s'}`:''].filter(Boolean);
@@ -261,6 +265,19 @@ async function printSafaris(safaris){
   notify('PDF saved in Print log. Sending to the printer…');
   await printBatch(result.id,'Mawaid Safari stickers');
 }
+// Arrival slips: one label per tour for the front of its bundle of cards, with its route, arrival date, tour ID, operator
+// and PAX. They are drawn from the current list, so nothing is saved in Print log; print the day again at any time.
+async function printSlips(params){
+  notify('Preparing arrival slips…');
+  const [tours,{printer}]=await Promise.all([api(`/tours?${params}&routes=1`),api('/settings')]);
+  await loadPdfLibrary();
+  const pdf=await window.generateArrivalSlipPdf(tours,printer);
+  try{await sendToPrinter(new Uint8Array(await pdf.arrayBuffer()),printer,'Mawaid arrival slips');}catch(err){throw new Error(withoutPrintLog(err.message,'Then print the arrival slips again.'));}
+  const blank=tours.filter(t=>!t.route).map(t=>t.tour_id||t.office);
+  notify(`${number(tours.length)} arrival slip${tours.length===1?'':'s'} sent to the Zebra printer.${blank.length?` NKERP has no route for ${blank.join(', ')}: write it on the line.`:''}`);
+}
+// The printer messages point to Print log, which holds nothing for slips and numbered stickers.
+const withoutPrintLog=(message,tip)=>message.replace(/, then use Print PDF in Print log\./,'.').replace(VIEW_PDF_TIP,tip);
 // Numbered stickers for the Breakfast/Lunch count: the Karbala calligraphy, the words and a serial number, with no QR
 // code. They are not meal cards, so nothing is saved in Print log. Every sticker is its own label, drawn on this
 // computer and sent to the printer a group at a time.
@@ -285,8 +302,7 @@ async function stickersView(){
         sent+=group.length;
       }
     }catch(err){
-      // The printer messages point to Print log, which holds nothing for these stickers.
-      const message=err.message.replace(/, then use Print PDF in Print log\./,'.').replace(VIEW_PDF_TIP,'You can also use Download PDF and print it from the computer at 100% scale (Actual size).');
+      const message=withoutPrintLog(err.message,'You can also use Download PDF and print it from the computer at 100% scale (Actual size).');
       throw new Error(sent?`Stickers ${numbers[0]} to ${numbers[sent-1]} were sent, then: ${message} Print again from number ${numbers[sent]}.`:message);
     }
     if(stopped)return notify(sent<numbers.length?`Stopped. Stickers ${numbers[0]} to ${numbers[sent-1]} had been sent; the next number is ${numbers[sent]}.`:'Stop sent: the printer drops every label still in its memory.');

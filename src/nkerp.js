@@ -23,18 +23,41 @@ const PAGE = 100, MAX_PAGES = 60;
 export const addDays = (iso, n) => new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) + n)).toISOString().slice(0, 10);
 const localStamp = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/;
 
+// How a visit reaches Karbala, for the arrival slips: the entry port ("Najaf Airport", "Baghdad Airport" or "Saffan")
+// when the group enters Iraq on its Karbala arrival day, otherwise "Subvenue" (it comes from another city, such as
+// Najaf). Blank when NKERP has no itinerary or port: never guessed. Itinerary times are already Karbala local time.
+function routeOf(tour, arrivalDay) {
+  const entered = (tour.TransportItinerary || []).map(i => localStamp.exec(String(i?.ArrivalDateTimeZone || ''))?.[1]).filter(Boolean);
+  if (!entered.length) return '';
+  return entered.includes(arrivalDay) ? String(tour.EntryPortName || '').trim() : 'Subvenue';
+}
 // One entry per Karbala visit: [tour ID as the Sheet writes it, arrival in Karbala time (YYYY-MM-DDTHH:mm),
-// departure date]. NKERP's ArrivalDate and DepartureDate on these lists are already Karbala local time.
+// departure date, route]. NKERP's ArrivalDate and DepartureDate on these lists are already Karbala local time.
 export function visitsFromRows(rows) {
   const seen = new Map();
   for (const row of rows) {
     const ref = /^NKERP\/TOUR\/20(\d{2})\/(\d{1,6})$/.exec(String(row?.Tour?.ReferenceNo || '').trim());
     const arrived = localStamp.exec(String(row?.ArrivalDate || '')), departed = localStamp.exec(String(row?.DepartureDate || ''));
     if (!ref || !arrived || !departed || departed[1] < arrived[1]) continue;
-    const visit = [`${ref[1]}/${ref[2]}`, `${arrived[1]}T${arrived[2]}`, departed[1]];
+    const visit = [`${ref[1]}/${ref[2]}`, `${arrived[1]}T${arrived[2]}`, departed[1], routeOf(row.Tour, arrived[1])];
     seen.set(visit.join('|'), visit);
   }
   return [...seen.values()].sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]) || a[2].localeCompare(b[2]));
+}
+
+// The visits listed under each tour ID, with and without its year.
+function visitsByTour(visits) {
+  const byTour = new Map();
+  for (const [id, arrived, departure, route] of visits || []) {
+    for (const key of [id, bareTourId(id)]) { if (!byTour.has(key)) byTour.set(key, []); byTour.get(key).push({ arrival: arrived.slice(0, 10), arrived, departure, route }); }
+  }
+  return id => byTour.get(id.includes('/') ? id : bareTourId(id)) || [];
+}
+// The tours, each with its route: that of the visit overlapping the stay whose arrival is nearest the stay's own.
+export function withRoutes(tours, visits) {
+  const visitsOf = visitsByTour(visits), gap = (v, t) => Math.abs(Date.parse(v.arrival) - Date.parse(t.arrival));
+  return tours.map(t => ({ ...t, route: visitsOf(t.tour_id || '').filter(v => v.arrival <= t.departure && v.departure >= t.arrival)
+    .sort((a, b) => gap(a, t) - gap(b, t))[0]?.route || '' }));
 }
 
 // The Sheet's stays, with the arrival moved back to NKERP's Karbala arrival day where the Sheet has the tour on a
@@ -42,12 +65,9 @@ export function visitsFromRows(rows) {
 // the Sheet's arrival), and never into an earlier stay of the same tour. A moved stay keeps the Sheet's arrival in
 // sheet_arrival, which keeps its source key. Arrivals are only ever moved earlier.
 export function nkerpArrivals(tours, visits) {
-  const byTour = new Map();
-  for (const [id, arrived, departure] of visits || []) {
-    for (const key of [id, bareTourId(id)]) { if (!byTour.has(key)) byTour.set(key, []); byTour.get(key).push({ arrival: arrived.slice(0, 10), arrived, departure }); }
-  }
+  const visitsOf = visitsByTour(visits);
   return tours.map(tour => {
-    const own = byTour.get(tour.tour_id.includes('/') ? tour.tour_id : bareTourId(tour.tour_id)) || [], earliest = addDays(tour.arrival, -MAX_EARLIER_DAYS);
+    const own = visitsOf(tour.tour_id), earliest = addDays(tour.arrival, -MAX_EARLIER_DAYS);
     const match = own.filter(v => v.arrival < tour.arrival && v.arrival >= earliest && v.departure >= tour.arrival).sort((a, b) => b.arrival.localeCompare(a.arrival))[0];
     if (!match || tours.some(o => o !== tour && o.tour_id === tour.tour_id && o.arrival < tour.arrival && o.departure >= match.arrival)) return tour;
     return { ...tour, arrival: match.arrival, sheet_arrival: tour.arrival, arrived: match.arrived };

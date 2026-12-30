@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeLabels,makeSafariLabels } from '../src/labels.js';
-import { drawLabels,drawSafariLabels,safariDates } from '../src/label-layout.js';
+import { drawLabels,drawSafariLabels,drawArrivalSlips,safariDates } from '../src/label-layout.js';
 import { FAIZ_LOGO } from '../src/faiz-e-husaini-logo.js';
 import { createCanvas,loadImage } from '@napi-rs/canvas';
 import PDFDocument from 'pdfkit';
@@ -25,7 +25,7 @@ async function uncompressed(draw,widthMm,heightMm){
  const done=new Promise(r=>doc.on('end',r));await draw(doc,{widthMm,heightMm});doc.end();await done;return Buffer.concat(chunks).toString('latin1');
 }
 test('meal cards and Safari stickers print only solid black, with lines at least 3 printer dots thick and bold, outlined text',async()=>{
- const kinds={'meal card':(doc,size)=>drawLabels(doc,[sample],size,(t,o)=>QRCode.create(t,o)),'Safari sticker':(doc,size)=>drawSafariLabels(doc,[{arrival:'2026-10-21',departure:'2026-10-24',pax:12},{}],size)};
+ const kinds={'meal card':(doc,size)=>drawLabels(doc,[sample],size,(t,o)=>QRCode.create(t,o)),'Safari sticker':(doc,size)=>drawSafariLabels(doc,[{arrival:'2026-10-21',departure:'2026-10-24',pax:12},{}],size),'arrival slip':(doc,size)=>drawArrivalSlips(doc,[{route:'Saffan',arrival:'2026-12-30',tour_id:'26/1652',office:'FH Kuwait',pax:5},{arrival:'2026-12-30',office:'FH Kuwait',pax:5}],size)};
  for(const [kind,draw] of Object.entries(kinds))for(const [widthMm,heightMm] of [[76.2,50.8],[104,200]]){
   const text=await uncompressed(draw,widthMm,heightMm),where=`${kind} ${widthMm} × ${heightMm} mm`,colours=[...text.matchAll(/^([\d. ]+) (scn|SCN|sc|SC|rg|RG|g|G|k|K)$/gm)];
   assert.ok(colours.length>5);
@@ -117,4 +117,23 @@ test('the card number prints large under the QR without crowding it',async()=>{
  // A card without a number (a tour ID that is not a tour number) keeps the earlier layout exactly.
  const plain={...sample,sticker_no:null,sticker_tour:null},a=await makeLabels([plain]),b=await makeLabels([{...plain,sticker_no:undefined}]);
  assert.ok(!a.toString('latin1').includes('371234'));assert.equal(a.length,b.length);
+});
+
+test('arrival slips show the five details inside the frame, one page per tour, with no line over another',async()=>{
+ const pdfjs=await import('pdfjs-dist/legacy/build/pdf.mjs'),standardFontDataUrl=new URL('../node_modules/pdfjs-dist/standard_fonts/',import.meta.url).pathname,pt=mm=>mm*72/25.4;
+ const slips=[{route:'Baghdad Airport',arrival:'2026-12-30',tour_id:'26/1652',office:'FH Kuwait',pax:5},{route:'',arrival:'2026-12-30',tour_id:'26/1653',office:'Al Vazarat us Saifiyah Travels and Tours International Private Limited Mumbai',pax:1250}];
+ for(const [widthMm,heightMm] of [[40,80],[70,50.8],[76.2,50.8],[104,200]]){
+  const doc=new PDFDocument({size:[pt(widthMm),pt(heightMm)],margin:0,autoFirstPage:false}),chunks=[],done=new Promise(resolve=>doc.on('end',resolve));doc.on('data',c=>chunks.push(c));
+  drawArrivalSlips(doc,slips,{widthMm,heightMm});doc.end();await done;
+  const pdf=await pdfjs.getDocument({data:new Uint8Array(Buffer.concat(chunks)),isEvalSupported:false,standardFontDataUrl}).promise,where=`${widthMm} × ${heightMm} mm`;
+  try{
+   assert.equal(pdf.numPages,slips.length,where);
+   for(const [n,slip] of slips.entries()){
+    const {items}=await(await pdf.getPage(n+1)).getTextContent(),text=items.filter(i=>i.str.trim()).map(i=>({str:i.str,size:i.transform[0],x:i.transform[4],base:i.transform[5],width:i.width})),all=text.map(i=>i.str).join(' ');
+    for(const part of ['Arrival Route:',slip.route,'Arrival Date:','30 Dec 2026','Tour ID:',slip.tour_id,'Tour Operator:',slip.office.slice(0,10),'Pax Count:',String(slip.pax)])assert.ok(all.includes(part),`${where}: "${part}" in "${all}"`);
+    for(const i of text)assert.ok(i.x>=pt(2)&&i.x+i.width<=pt(widthMm-2)&&i.base-i.size*.207>=pt(2)&&i.base+i.size*.718<=pt(heightMm-2),`${where}: "${i.str}" leaves the frame`);
+    for(const a of text)for(const b of text)if(a!==b&&a.base>b.base+.5&&a.x<b.x+b.width&&b.x<a.x+a.width)assert.ok(a.base-a.size*.207>=b.base+b.size*.718-.5,`${where}: "${a.str}" overlaps "${b.str}"`);
+   }
+  }finally{await pdf.destroy();}
+ }
 });

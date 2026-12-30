@@ -124,6 +124,31 @@ test('scanner camera shows dinner at 7:22 pm and toggles on and off',async()=>{
  }finally{dom?.window.close();f.close();}
 });
 
+test('arrival slips: one press prints a slip for every tour arriving on the day, printed cards or not, and saves nothing',async()=>{
+ const f=await fixture();let dom;try{
+ const printed=await tour(f,2);await issue(f,printed.id);await tour(f,5,{tour_id:'26/1652',office:'FH Kuwait'});await tour(f,1,{tour_id:'26/4700',arrival:'2026-10-22'});
+ f.db.prepare("INSERT INTO settings(key,value) VALUES('nkerp',?)").run(JSON.stringify({visits:[['26/1652','2026-10-21T15:05','2026-10-23','Saffan']]}));
+ const batches=f.db.prepare('SELECT COUNT(*) AS n FROM batches').get().n;
+ dom=domFor(f);const w=dom.window,d=w.document,drawn=[],sent=[],notice=()=>d.querySelector('#notice').textContent,button=()=>d.querySelector('#printSlips');
+ w.generateArrivalSlipPdf=async(tours,settings)=>{drawn.push({tours,settings});return new w.Blob(['slips']);};
+ w.mawaidZebra={pdfToZpl:async bytes=>`ZPL ${new TextDecoder().decode(bytes)}`};
+ w.qz={websocket:{isActive:()=>true},printers:{find:async name=>name},configs:{create:(printer,options)=>({printer,options})},print:async(config,data)=>{sent.push({config,data});}};
+ const append=d.head.appendChild.bind(d.head);
+ d.head.appendChild=element=>{const result=append(element);if(/\/vendor\/(pdf|zebra)\.js$/.test(element.src||''))queueMicrotask(()=>element.onload());return result;};
+ await waitFor(()=>/Print 2 arrival slips/.test(button()?.textContent||''));
+ button().click();await waitFor(()=>/2 arrival slips sent/.test(notice()));
+ assert.deepEqual(JSON.parse(JSON.stringify(drawn[0].tours.map(t=>[t.route,t.arrival,t.tour_id,t.office,t.pax]).sort())),[['','2026-10-21','26/3205','FH Kuwait',2],['Saffan','2026-10-21','26/1652','FH Kuwait',5]]);
+ assert.match(notice(),/no route for 26\/3205: write it on the line/);assert.equal(sent.length,1);assert.equal(sent[0].data[0].data,'ZPL slips');
+ assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM batches').get().n,batches);
+ // A printer fault never points to Print log, which holds no slips.
+ w.qz.print=async()=>{throw new Error('out of labels');};
+ await waitFor(()=>!button().disabled);button().click();await waitFor(()=>/out of labels/.test(notice()));assert.doesNotMatch(notice(),/Print log/);
+ // Slips are printed for a day or a search, never for every tour in the app.
+ d.querySelector('[name=arrival]').value='';submit(w,d.querySelector('#tourFilters'));
+ await waitFor(()=>d.querySelectorAll('.tour-check').length===3);assert.equal(button().disabled,true);assert.equal(button().textContent.trim(),'Print arrival slips');
+ }finally{dom?.window.close();f.close();}
+});
+
 test('400 stickers: one press prints a numbered sticker for 1 to 400, in order, and nothing is saved',async()=>{
  const f=await fixture();let dom;try{
  dom=domFor(f,'/#stickers');const w=dom.window,d=w.document,drawn=[],sent=[];
