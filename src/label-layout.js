@@ -85,6 +85,7 @@ export async function drawLabels(doc, cards, settings, createQr) {
   const { widthMm = 76.2, heightMm = 50.8 } = settings;
   const w = mm(widthMm), h = mm(heightMm), compact = heightMm < 80;
   for (const c of cards) {
+    if (c.slip) drawArrivalSlips(doc, [c], settings);
     doc.addPage();
     const qr = await createQr(`MW1:${c.token}`, { errorCorrectionLevel: 'M' });
     // Each line is its caption and value. The tour ID is printed larger. The person's number within their stay is not

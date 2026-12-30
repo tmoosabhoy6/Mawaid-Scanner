@@ -390,3 +390,13 @@ test('daily summary splits meals by men’s and women’s scanner; By tour can s
  assert.deepEqual(await report('nobody'),await report());
  }finally{f.close();}
 });
+
+test('a Sheet tour prints its arrival slip before its first card; a tour from Add tour prints none',async()=>{
+ const f=await fixture();try{
+ const sheet=await tour(f,2,{tour_id:'26/1'}),added=await tour(f,2,{tour_id:'26/2'});
+ f.db.prepare("UPDATE tours SET source='sheets' WHERE id=?").run(sheet.id);
+ f.db.prepare("INSERT INTO settings(key,value) VALUES('nkerp',?)").run(JSON.stringify({visits:[['26/1','2026-10-21T15:05','2026-10-23','Saffan']]}));
+ assert.deepEqual((await issue(f,sheet.id)).cards.map(c=>[!!c.slip,c.route]),[[true,'Saffan'],[false,undefined]]);
+ assert.ok((await issue(f,added.id)).cards.every(c=>!c.slip));
+ }finally{f.close();}
+});

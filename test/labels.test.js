@@ -137,3 +137,16 @@ test('arrival slips show the five details inside the frame, one page per tour, w
   }finally{await pdf.destroy();}
  }
 });
+
+test('a card marked with a slip prints the arrival slip as the label just before it',async()=>{
+ const pdfjs=await import('pdfjs-dist/legacy/build/pdf.mjs'),standardFontDataUrl=new URL('../node_modules/pdfjs-dist/standard_fonts/',import.meta.url).pathname;
+ const cards=[{...sample,slip:true,route:'Saffan',pax:2},{...sample,sticker_no:38,pax:2},{...sample,tour_id:'26/99',slip:true,route:'',pax:1}];
+ for(const [widthMm,heightMm] of [[40,80],[70,50.8],[76.2,50.8],[104,200]]){
+  const pdf=await pdfjs.getDocument({data:new Uint8Array(await makeLabels(cards,{widthMm,heightMm})),isEvalSupported:false,standardFontDataUrl}).promise;
+  try{
+   const pages=[];for(let n=1;n<=pdf.numPages;n++)pages.push((await(await pdf.getPage(n)).getTextContent()).items.map(i=>i.str).join(' '));
+   assert.deepEqual(pages.map(t=>/Arrival Route:/.test(t)?'slip':/FAIZ-E-HUSAINI/.test(t)?'card':t),['slip','card','card','slip','card'],`${widthMm} × ${heightMm} mm`);
+   assert.match(pages[0],/Saffan/);assert.match(pages[3],/26\/99/);
+  }finally{await pdf.destroy();}
+ }
+});

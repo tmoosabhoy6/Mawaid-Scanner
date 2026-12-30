@@ -184,7 +184,8 @@ async function createLabels(selection){
   pendingLabelJob=null;
   notify('PDF saved in the print log. Sending to the printer…');
   const sent = await printBatch(batch.id);
-  if(batch.remaining && sent)await createLabels(selection);
+  // The rest of a large job: slips lists the tours whose arrival slip has not come out yet.
+  if(batch.remaining && sent)await createLabels({...selection,slips:batch.slips});
   else if(batch.remaining)notify(`PDF saved. ${batch.remaining} more people still need labels. Retry this job from Print log, then select the tour again.`);
 }
 const scriptPromises={};
@@ -266,7 +267,8 @@ async function printSafaris(safaris){
   await printBatch(result.id,'Mawaid Safari stickers');
 }
 // Arrival slips: one label per tour for the front of its bundle of cards, with its route, arrival date, tour ID, operator
-// and PAX. They are drawn from the current list, so nothing is saved in Print log; print the day again at any time.
+// and PAX. A Sheet tour's slip already prints with its cards (markSlips in src/nkerp.js); these are for printing slips on
+// their own. They are drawn from the current list, so nothing is saved in Print log; print the day again at any time.
 async function printSlips(params){
   notify('Preparing arrival slips…');
   const [tours,{printer}]=await Promise.all([api(`/tours?${params}&routes=1`),api('/settings')]);

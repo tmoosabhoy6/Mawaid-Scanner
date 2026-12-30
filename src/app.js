@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { openDatabase, transaction } from './db.js';
 import { serviceAt, validateTour, validateSafari, EXISTING_TOUR_SQL, MISSING_OFFICE, isGroupOffice, TIME_ZONE, START_DATE } from './rules.js';
 import { makeLabels } from './labels.js';
-import { withRoutes } from './nkerp.js';
+import { withRoutes, markSlips } from './nkerp.js';
 import { tourList, safariList, scanLogQuery, gateCountQuery, gateCounts, BATCH_LIST_SQL } from './list-queries.js';
 import { ISSUED_SQL, PARTY_SQL, VOIDED_SQL } from './tour-list.js';
 import { SUMMARY_SQL, GATE_SUMMARY_SQL, summaryWithGates, tourReportQuery } from './summary.js';
@@ -127,10 +127,11 @@ export function createApp(options = {}) {
     const ids = [...new Set(req.body.tourIds)];
     if (!ids.length || ids.some(id => typeof id !== 'string')) throw fail('Select tours.');
     if (ids.length > 500) throw fail('Select up to 500 tours per print job.');
-    const batchId = uid(), stamp = now().toISOString(); const cards = [];
+    const batchId = uid(), stamp = now().toISOString(), sheetTours = []; const cards = [];
     for (const id of ids) {
       const tour = db.prepare('SELECT * FROM tours WHERE id=?').get(id); if (!tour) throw fail('Tour not found.', 404);
       tour.tour_id ??= tour.shared_tour_id;
+      if (tour.source === 'sheets') sheetTours.push(id);
       if (!tour.active) throw fail('This source tour is no longer active.');
       const count = db.prepare('SELECT COUNT(*) AS n FROM people WHERE tour_id=?').get(id).n, party = db.prepare(`SELECT ${PARTY_SQL} AS n FROM tours t WHERE t.id=?`).get(id).n;
       for (const v of db.prepare(VOIDED_SQL).all(JSON.stringify([id]))) if (cards.length < 500) cards.push({ ...tour, ...v, party: v.party === 1 ? 1 : null, reissue: true, id: uid(), token: token(), printed_at: stamp });
@@ -139,6 +140,9 @@ export function createApp(options = {}) {
       for (let n = count + 1; n <= tour.pax && cards.length < 500; n++) cards.push({ ...tour, party: null, id: uid(), tour_key: id, person_id: uid(), person_no: n, token: token(), printed_at: stamp });
     }
     if (!cards.length) throw fail('All selected people already have cards. Print them again from Print log, or add a tour for new cards.');
+    // Each Sheet tour's cards come out behind its arrival slip; tours from Add tour (lost or extra cards) get none.
+    const slips = new Set(Array.isArray(req.body.slips) ? req.body.slips : sheetTours);
+    markSlips(cards, slips, getSetting('nkerp', null)?.visits);
     // Card numbers continue after the highest already printed for the tour number in overlapping stays (see sticker.js).
     const stays = [...new Map(cards.filter(c => !c.reissue).map(c => [c.tour_key, { id: c.tour_key, tour: stickerTour(c.tour_id) }])).values()];
     if (stays.length) assignStickers(cards, new Map(db.prepare(STICKER_BASE_SQL).all(JSON.stringify(stays)).map(r => [r.id, r.base])));
@@ -153,7 +157,7 @@ export function createApp(options = {}) {
         db.prepare('INSERT INTO cards(id,person_id,batch_id,token_hash,created_at,party) VALUES(?,?,?,?,?,?)').run(c.id, c.person_id, batchId, hash(c.token), stamp, c.party ?? null);
       }
       const remaining = ids.reduce((sum,id)=>sum+Math.max(0,db.prepare(`SELECT t.pax-${ISSUED_SQL} AS n FROM tours t WHERE t.id=?`).get(id).n),0);
-      return { id: batchId, count: cards.length, remaining };
+      return { id: batchId, count: cards.length, remaining, slips: [...slips] };
     });
     res.status(201).json(result);
   });

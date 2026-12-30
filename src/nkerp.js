@@ -59,6 +59,12 @@ export function withRoutes(tours, visits) {
   return tours.map(t => ({ ...t, route: visitsOf(t.tour_id || '').filter(v => v.arrival <= t.departure && v.departure >= t.arrival)
     .sort((a, b) => gap(a, t) - gap(b, t))[0]?.route || '' }));
 }
+// Marks the first card of each tour in slips (a Set of tour keys) so its arrival slip prints just before it. A tour's
+// slip prints once: slips is left holding the tours this print job did not reach, for the job that continues it.
+export function markSlips(cards, slips, visits) {
+  const first = cards.filter(c => slips.delete(c.tour_key));
+  withRoutes(first, visits).forEach(({ route }, i) => Object.assign(first[i], { slip: true, route }));
+}
 
 // The Sheet's stays, with the arrival moved back to NKERP's Karbala arrival day where the Sheet has the tour on a
 // later Pehli. Only a gap of up to MAX_EARLIER_DAYS within the same stay counts (NKERP's departure is on or after

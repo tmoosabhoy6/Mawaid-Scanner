@@ -1035,3 +1035,35 @@ test('Cloudflare: an offline gate phone applies the meal plan and group cards fr
   [3,'2026-12-04','lunch','meal_pax_full',null],[1,'2026-12-04','lunch','admitted',4],[1,'2026-12-05','dinner','after_last_meal',null],[1,'2026-12-05','dinner','after_last_meal',null]]);
  }finally{dom?.window.close();await f.close();}
 });
+
+test('Cloudflare UI: each Sheet tour prints its arrival slip once, just before its cards, across a split job; Add tour prints none',async()=>{
+ const f=await fixture();let dom;
+ const waitFor=async fn=>{for(let n=0;n<1000;n++){if(await fn())return;await new Promise(r=>setTimeout(r,10));}throw Error('UI condition timed out');};
+ try{
+ // Job order is by tour ID: 101 cards fill the first job of 100 and spill into the second with the other two tours.
+ const big=await f.tour(101,{tour_id:'26/1',office:'FH Kuwait'}),extra=await f.tour(1,{tour_id:'26/2'}),small=await f.tour(1,{tour_id:'26/3',office:'FH Mumbai'});
+ for(const t of [big,small])await f.db.prepare("UPDATE tours SET source='sheets' WHERE id=?").bind(t.id).run();
+ await f.db.prepare("INSERT INTO settings(key,value) VALUES('nkerp',?)").bind(JSON.stringify({visits:[['26/1','2026-10-21T11:00','2026-10-24','Subvenue']]})).run();
+ dom=new JSDOM(readFileSync('public/index.html','utf8'),{url:'https://mawayid.test',runScripts:'outside-only',pretendToBeVisual:true});
+ const w=dom.window,d=w.document,jobs=[],sent=[];w.Date=class extends Date{constructor(...args){super(...(args.length?args:['2026-10-21T04:00:00Z']));}};
+ w.fetch=(path,options={})=>f.mf.dispatchFetch(new URL(path,w.location.href).href,{...options,headers:{...options.headers,Cookie:f.cookies.admin,'X-Test-Time':'2026-10-21T04:00:00Z'}});
+ w.generateMawaidPdf=async(cards,settings)=>{const pdf=await makeLabels(cards,settings);jobs.push({cards,pages:pdf.toString('latin1').match(/\/Type \/Page\b/g).length});return pdf;};
+ w.mawaidZebra={pdfToZpl:async()=>'ZPL'};
+ w.qz={websocket:{isActive:()=>true},printers:{find:async name=>name},configs:{create:()=>({})},print:async()=>{sent.push(1);}};
+ const append=d.head.appendChild.bind(d.head);
+ d.head.appendChild=element=>{const result=append(element);if(/\/vendor\/(pdf|zebra)\.js$/.test(element.src||''))queueMicrotask(()=>element.onload());return result;};
+ w.eval(readFileSync('public/app.js','utf8'));
+ await waitFor(()=>d.querySelectorAll('.tour-check').length===3);
+ d.querySelector('#allTours').checked=true;d.querySelector('#allTours').dispatchEvent(new w.Event('change'));d.querySelector('#printSelected').click();
+ await waitFor(()=>sent.length===2);
+ assert.deepEqual(jobs.map(j=>j.cards.length),[100,3]);
+ assert.deepEqual(jobs.map(j=>j.cards.flatMap((c,i)=>c.slip?[[i,c.tour_id,c.office,c.arrival,c.pax,c.route]]:[])),[[[0,'26/1','FH Kuwait','2026-10-21',101,'Subvenue']],[[2,'26/3','FH Mumbai','2026-10-21',1,'']]]);
+ assert.deepEqual(jobs.map(j=>j.pages),[101,4],'one extra label for each slip');
+ assert.equal(jobs[1].cards[1].tour_key,extra.id);
+ // More guests later: their cards come behind a slip with the new PAX.
+ await f.db.prepare('UPDATE tours SET pax=3 WHERE id=?').bind(small.id).run();
+ const more=await f.issue(small.id);assert.deepEqual(more.cards.map(c=>[c.person_no,!!c.slip,c.pax]),[[2,true,3],[3,false,3]]);
+ // A job finished later from Print log still has its slip.
+ assert.equal((await f.call(`/batches/${more.id}/manifest`)).data.cards[0].slip,true);
+ }finally{dom?.window.close();await f.close();}
+});
