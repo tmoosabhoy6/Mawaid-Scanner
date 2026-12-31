@@ -818,8 +818,9 @@ test('Cloudflare: outside its stay, a card is admitted only inside its tour\'s m
  when('2026-12-05','dinner');r=await f.scan(cards[0].token);assert.deepEqual([r.data.reason,r.data.message],['after_last_meal','After last meal — this tour’s meals have ended']);
  // The gate phones get each stay's plan and a number shared by the stays of its tour ID, never the tour ID.
  when('2026-12-02','lunch');const phone=(await f.call('/scanner/data',undefined,'scanner')).data,rows=new Map(phone.tours.map(t=>[t[0],t]));when('2026-12-05','dinner');
- assert.deepEqual(rows.get(planned.id).slice(6),[{f:'2026-11-29',t:'2026-12-31',a:'2026-12-012',z:'2026-12-052',p:[['2026-12-012','2026-12-023',3],['2026-12-041','2026-12-052',2]]},1]);
- assert.equal(rows.get(extra.id)[7],1);assert.deepEqual(rows.get(free.id).slice(6),[null,null]);assert.ok(!JSON.stringify(phone).includes('26/5001'));
+ assert.deepEqual(rows.get(planned.id).slice(6),[{f:'2026-11-29',t:'2026-12-31',a:'2026-12-012',z:'2026-12-052',p:[['2026-12-012','2026-12-023',3],['2026-12-041','2026-12-052',2]]},1,3]);
+ // Every stay also carries its tour ID's official PAX: the added stay's is the tour's 3, not its own 1.
+ assert.deepEqual(rows.get(extra.id).slice(7),[1,3]);assert.deepEqual(rows.get(free.id).slice(6),[null,2,2]);assert.ok(!JSON.stringify(phone).includes('26/5001'));
  // A failed read keeps the last good plans and shows in Settings; the cron reads the feed five minutes after NKERP.
  feed='<html>Sign in</html>';const worker=await f.mf.getWorker();
  await worker.scheduled({scheduledTime:new Date('2026-12-05T16:05:00Z'),cron:'5-59/10 * * * *'});
@@ -835,6 +836,27 @@ test('Cloudflare: outside its stay, a card is admitted only inside its tour\'s m
  assert.equal((await f.scan(cards[1].token)).data.reason,'after_departure');when('2026-12-02','dinner');assert.equal((await f.scan(cards[1].token)).data.reason,'admitted');
  // Clearing the link turns the meal plan off.
  assert.equal((await f.call('/settings',{mealPlan:{url:''}})).status,200);assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM meal_plans').first()).n,0);
+ }finally{await f.close();}
+});
+test('Cloudflare: 7 PAX with 10 cards: any 7 cards are let in per meal, the 8th is red, also when all 10 are scanned at once',async()=>{
+ const f=await fixture();try{
+ const t=await f.tour(7,{tour_id:'26/4406'}),first=(await f.issue(t.id)).cards;
+ const lost=await f.tour(3,{tour_id:'26/4406',office:''}),cards=[...(await f.issue(lost.id)).cards,...first];assert.equal(cards.length,10);
+ const other=(await f.issue((await f.tour(1,{tour_id:'26/4407'})).id)).cards[0];
+ // Breakfast: the 3 replacements and 4 originals fill the tour. An unused card and a repeat are then both red.
+ for(const c of cards.slice(0,7))assert.equal((await f.scan(c.token)).data.reason,'admitted');
+ const eighth=(await f.scan(cards[7].token)).data;
+ assert.deepEqual([eighth.status,eighth.reason,eighth.message],['red','meal_pax_full','Every guest counted for this meal has already eaten']);
+ assert.deepEqual([(await f.scan(cards[0].token)).data].map(r=>[r.status,r.reason]),[['red','already_scanned']]);
+ // Lunch starts again at 0. Ten gates at once still let in exactly 7, and another tour is not affected.
+ f.setTime('2026-10-21T10:00:00Z');
+ const reasons=(await Promise.all(cards.map(c=>f.scan(c.token)))).map(r=>r.data.reason).sort();
+ assert.deepEqual(reasons,[...Array(7).fill('admitted'),...Array(3).fill('meal_pax_full')]);
+ assert.equal((await f.scan(other.token)).data.reason,'admitted');
+ // Every replacement stay shares the tour's PAX, and it still caps guests whose added stay runs past the tour's own.
+ const longer=await f.tour(8,{tour_id:'26/4406',office:'',departure:'2026-10-26'}),late=(await f.issue(longer.id)).cards;
+ f.setTime('2026-10-26T10:00:00Z');const after=[];for(const c of late)after.push((await f.scan(c.token)).data.reason);
+ assert.deepEqual(after,[...Array(7).fill('admitted'),'meal_pax_full']);
  }finally{await f.close();}
 });
 // From 3 to 7 December 2026 a card whose sticker covered the day kept the stay rules whatever the plan said (live, the

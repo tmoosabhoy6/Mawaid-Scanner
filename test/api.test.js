@@ -39,7 +39,9 @@ test('cards are never replaced: a new tour gives guests new cards and their firs
  const extra=(await f.admin.post('/api/tours').send({tour_id:'26/3205',pax:2,arrival:'2026-10-21',departure:'2026-10-23'}).expect(201)).body;assert.equal(extra.office,'FH Kuwait');
  const fresh=(await issue(f,extra.id)).cards;assert.equal(fresh.length,2);
  for(const c of fresh)assert.equal((await scan(f,c.token)).body.status,'green');
- assert.equal((await scan(f,cards[1].token)).body.status,'green');
+ // The tour's 3 PAX have now eaten, so a first card not used yet is red for this meal, and works at the next.
+ assert.equal((await scan(f,cards[1].token)).body.reason,'meal_pax_full');
+ f.setTime('2026-10-21T16:00:00Z');assert.equal((await scan(f,cards[1].token)).body.status,'green');
  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM people').get().n,5);
  }finally{f.close();}
 });
@@ -92,7 +94,7 @@ test('before arrival, after departure and unknown QR deny access; scans at any h
 
 test('breakfast admits every card for reporting, counting each person once',async()=>{
  const f=await fixture();try{
- const due=await tour(f,1),early=await tour(f,2,{tour_id:'26/77',arrival:'2026-10-22',departure:'2026-10-24'}),gone=await tour(f,1,{tour_id:'26/78',arrival:'2026-10-18',departure:'2026-10-20'});
+ const due=await tour(f,2),early=await tour(f,3,{tour_id:'26/77',arrival:'2026-10-22',departure:'2026-10-24'}),gone=await tour(f,1,{tour_id:'26/78',arrival:'2026-10-18',departure:'2026-10-20'});
  const dueCard=(await issue(f,due.id)).cards[0],earlyCards=(await issue(f,early.id)).cards,goneCard=(await issue(f,gone.id)).cards[0];
  const newCard=replaceCard(f,dueCard);
  f.setTime('2026-10-21T04:00:00Z');// 7:00 am in Karbala.
@@ -289,7 +291,7 @@ test('add tour needs the full tour ID; an ID already in the app adds new cards u
  for(const tour_id of ['3205','2026/3205','26/','26-3205','26/32a'])assert.match((await f.admin.post('/api/tours').send({...base,tour_id}).expect(400)).body.error,/full tour ID with its year/);
  // A new tour ID needs its office.
  assert.match((await f.admin.post('/api/tours').send({...base,tour_id:'26/5253',office:''}).expect(400)).body.error,/office name/);
- const named=await tour(f,1,{its:'30412345'}),first=(await issue(f,named.id)).cards;assert.equal(named.shared,false);assert.equal(named.its,'30412345');
+ const named=await tour(f,3,{its:'30412345'}),first=(await issue(f,named.id)).cards;assert.equal(named.shared,false);assert.equal(named.its,'30412345');
  // The same ID again, even for overlapping dates and the same arrival: only PAX and dates are needed.
  const extra=(await f.admin.post('/api/tours').send({tour_id:' 26 / 3205 ',arrival:'2026-10-22',departure:'2026-10-25',pax:2}).expect(201)).body;
  const same=(await f.admin.post('/api/tours').send({tour_id:'26/3205',arrival:'2026-10-21',departure:'2026-10-23',pax:1,office:'Own office'}).expect(201)).body;
@@ -298,12 +300,12 @@ test('add tour needs the full tour ID; an ID already in the app adds new cards u
  const {cards}=await issue(f,extra.id);assert.deepEqual(cards.map(c=>[c.tour_id,c.person_no,c.arrival,c.departure]),[['26/3205',1,'2026-10-22','2026-10-25'],['26/3205',2,'2026-10-22','2026-10-25']]);
  assert.deepEqual((await f.admin.get('/api/tours').query({q:'26/3205'}).expect(200)).body.map(t=>t.tour_id),['26/3205','26/3205','26/3205']);
  f.setTime('2026-10-22T09:30:00Z');
- for(const c of [...cards,...first])assert.equal((await scan(f,c.token)).body.status,'green');
+ for(const c of [...cards,first[0]])assert.equal((await scan(f,c.token)).body.status,'green');
  const logs=(await f.admin.get('/api/logs').query({tour:'3205'}).expect(200)).body;assert.equal(logs.length,3);assert.ok(logs.every(l=>l.display_tour==='26/3205'));
- assert.deepEqual((await f.admin.get('/api/summary/tours?date=2026-10-22').expect(200)).body.map(t=>[t.tour_id,t.pax,t.lunch]),[['26/3205',1,1],['26/3205',2,2],['26/3205',1,0]]);
+ assert.deepEqual((await f.admin.get('/api/summary/tours?date=2026-10-22').expect(200)).body.map(t=>[t.tour_id,t.pax,t.lunch]),[['26/3205',3,1],['26/3205',2,2],['26/3205',1,0]]);
  // The Sheet sync never takes over, skips for, or changes a stay added under an ID already in the app.
  const sync=tours=>request(f.app).post('/api/sync/tours').set('Authorization',`Bearer ${config.syncToken}`).send({spreadsheetId:'12JRDK0EmTyO7d07FsOEtp1VHvZg2WGO2HrVLcENEWUE',tab:'Tours',tours});
- await sync([{tour_id:'26/3205',office:'FH Kuwait',arrival:'2026-10-21',departure:'2026-10-24',pax:1}]).expect(200);
+ await sync([{tour_id:'26/3205',office:'FH Kuwait',arrival:'2026-10-21',departure:'2026-10-24',pax:3}]).expect(200);
  assert.deepEqual((await f.admin.get('/api/settings')).body.sync.warnings,[]);
  assert.deepEqual({...f.db.prepare('SELECT pax,arrival,departure,active,source FROM tours WHERE id=?').get(extra.id)},{pax:2,arrival:'2026-10-22',departure:'2026-10-25',active:1,source:'manual'});
  assert.equal((await scan(f,cards[1].token)).body.reason,'already_scanned');

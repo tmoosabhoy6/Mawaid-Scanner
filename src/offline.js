@@ -1,3 +1,4 @@
+import { officialPaxSql } from './scan-query.js';
 // Gate phones keep a copy of the cards of current stays, so they can keep checking cards when the Wi-Fi drops.
 // The first download holds every current card and today's meals; after that each minute's poll reads only
 // cards and meals added since the phone's cursors. A person whose card was replaced (in the past) has a newer card,
@@ -6,14 +7,15 @@
 // with no cards cannot be scanned and are left out to keep the poll small. It also carries all of today's meals counted
 // by typing a tour number, since those can move from one guest to another. Only random card hashes, dates, person
 // numbers and the card numbers printed under the QR (so a number typed at the gate can be checked offline too) are
-// sent — no names or offices. Each stay also carries its tour's meal plan (src/meal-plan.js), if any, and a number
-// shared by the stays of the same tour ID, so the phone can count a tour's meals against the plan's PAX without being
-// sent the tour IDs. Group cards are marked, and a meal counted by a group card carries its number of guests.
+// sent — no names or offices. Each stay also carries its tour's meal plan (src/meal-plan.js), if any, its tour ID's
+// official PAX today, and a number shared by the stays of the same tour ID, so the phone can count a tour's meals
+// against its quota (see scan-query.js) without being sent the tour IDs. Group cards are marked, and a meal counted by
+// a group card carries its number of guests.
 const CURRENT_TOURS = 'SELECT id FROM tours WHERE departure>=?1';
 export const OFFLINE_SQL = {
   cardCursor: 'SELECT COALESCE(MAX(rowid),0) AS n FROM cards',
   admissionCursor: 'SELECT COALESCE(MAX(rowid),0) AS n FROM admissions',
-  tours: 'SELECT t.id,t.arrival,t.departure,t.pax,t.active,COALESCE(t.tour_id,t.shared_tour_id) AS tid,m.plan FROM tours t LEFT JOIN meal_plans m ON m.tour_id=COALESCE(t.tour_id,t.shared_tour_id) WHERE t.departure>=?1 AND EXISTS(SELECT 1 FROM people p WHERE p.tour_id=t.id)',
+  tours: `SELECT t.id,t.arrival,t.departure,t.pax,t.active,COALESCE(t.tour_id,t.shared_tour_id) AS tid,m.plan,COALESCE(${officialPaxSql('COALESCE(t.tour_id,t.shared_tour_id)', '?1')},t.pax) AS quota FROM tours t LEFT JOIN meal_plans m ON m.tour_id=COALESCE(t.tour_id,t.shared_tour_id) WHERE t.departure>=?1 AND EXISTS(SELECT 1 FROM people p WHERE p.tour_id=t.id)`,
   // When each tour is in Karbala by another of its stays (see tourHereSql in scan-query.js): the active stays under its
   // tour ID that have not ended. Sent as date ranges per stay, never the tour IDs themselves. A stay moved off a late
   // Pehli by NKERP (src/nkerp.js) already carries its moved arrival, so the phone needs nothing from NKERP itself.
@@ -45,9 +47,9 @@ export async function offlineData(all, url, service, hashFormat) {
     const here = new Map(), add = (key, arrival, departure) => { if (!here.has(key)) here.set(key, []); here.get(key).push([arrival, departure]); };
     for (const r of await all(OFFLINE_SQL.stayRanges, today)) add(r.tid, r.arrival, r.departure);
     // Each stay: id, arrival, departure, PAX, active, the date ranges in which its tour is in Karbala, its tour's meal
-    // plan (or null) and, for a stay with a plan, a number shared by the stays of its tour ID.
+    // plan (or null), a number shared by the stays of its tour ID (null without an ID) and the ID's official PAX.
     const groups = new Map(), group = tid => { if (!groups.has(tid)) groups.set(tid, groups.size + 1); return groups.get(tid); };
-    data.tours = (await all(OFFLINE_SQL.tours, today)).map(t => [t.id, t.arrival, t.departure, t.pax, t.active ? 1 : 0, here.get(t.tid) || [], t.plan ? JSON.parse(t.plan) : null, t.plan ? group(t.tid) : null]);
+    data.tours = (await all(OFFLINE_SQL.tours, today)).map(t => [t.id, t.arrival, t.departure, t.pax, t.active ? 1 : 0, here.get(t.tid) || [], t.plan ? JSON.parse(t.plan) : null, t.tid ? group(t.tid) : null, t.quota]);
   }
   return data;
 }

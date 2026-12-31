@@ -165,10 +165,10 @@ test('a card with no number is checked by its tour number, capped at PAX, and it
     assert.equal(f.db.prepare("SELECT lunch FROM daily_scan_counts WHERE date='2026-10-21'").get().lunch, 3);
     // A tour number with no stay today is unknown; one that is also a card number is checked as the card.
     assert.equal((await typed(f, '9999')).body.reason, 'unknown_number');
-    // Breakfast lets everyone in and counts each guest once.
+    // Breakfast counts each guest once too, and stops at the tour's PAX.
     f.setTime('2026-10-22T04:00:00Z');
     const breakfast = [];for (let i = 0; i < 4; i++) breakfast.push((await typed(f, '3205')).body);
-    assert.deepEqual(breakfast.map(b => [b.status, b.reason]), [['green', 'admitted'], ['green', 'admitted'], ['green', 'admitted'], ['green', 'breakfast_repeat']]);
+    assert.deepEqual(breakfast.map(b => [b.status, b.reason]), [['green', 'admitted'], ['green', 'admitted'], ['green', 'admitted'], ['red', 'tour_full']]);
     assert.equal(f.db.prepare("SELECT breakfast FROM daily_scan_counts WHERE date='2026-10-22'").get().breakfast, 3);
     // After the stay the tour number matches nobody.
     f.setTime('2026-10-24T10:00:00Z');
@@ -188,9 +188,9 @@ test('a tour number reaches only staying guests of that tour number within PAX, 
     const added = (await issue(f, extra.id)).cards;
     assert.deepEqual(numbers(added), ['033205']);
     f.setTime('2026-10-21T10:00:00Z');
-    const picked = [];for (let i = 0; i < 3; i++) picked.push((await typed(f, '3205')).body.person_id);
-    assert.deepEqual(picked, [added[0].person_id, cards[1].person_id, cards[0].person_id]);
-    assert.equal((await typed(f, '3205')).body.reason, 'tour_full');
+    const picked = [];for (let i = 0; i < 3; i++) { const { person_id, reason } = (await typed(f, '3205')).body; picked.push([person_id, reason]); }
+    // Three cards are out, but the tour's PAX is 2: the third is turned away.
+    assert.deepEqual(picked, [[added[0].person_id, 'admitted'], [cards[1].person_id, 'admitted'], [cards[0].person_id, 'meal_pax_full']]);
     // The next day the added one-day stay has ended, so only the two guests of the main stay remain.
     f.setTime('2026-10-22T10:00:00Z');
     const next = [];for (let i = 0; i < 3; i++) next.push((await typed(f, '3205')).body.reason);

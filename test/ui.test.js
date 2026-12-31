@@ -82,7 +82,7 @@ test('signed out, / asks for the administrator password only',async()=>{
 });
 test('scanner: breakfast lets every QR in; other meals green once, unknown red, no yellow state',async()=>{
  const f=await fixture();let dom;try{
- const t=await tour(f,1),{cards}=await issue(f,t.id);f.setTime('2026-10-21T04:00:00Z');// Breakfast in Karbala.
+ const t=await tour(f,2),{cards}=await issue(f,t.id);f.setTime('2026-10-21T04:00:00Z');// Breakfast in Karbala.
  dom=domFor(f,'/scanner',{signedIn:false});const w=dom.window,d=w.document;
  await waitFor(()=>d.querySelector('#scanResult')?.textContent.includes('Ready to scan'));
  assert.equal(d.querySelector('#loginForm'),null);assert.doesNotMatch(d.body.textContent,/Sign (in|out)|Back to printing system/);
@@ -90,7 +90,7 @@ test('scanner: breakfast lets every QR in; other meals green once, unknown red, 
  const form=d.querySelector('#manualScan'),input=d.querySelector('#manualCode');
  const result=async(code,colour,text,wait=1400)=>{await new Promise(r=>setTimeout(r,wait));d.querySelector('#scanResult').className='scan-result';input.value=code;submit(w,form);
   await waitFor(()=>d.querySelector('#scanResult').classList.contains(colour));assert.match(d.querySelector('#scanResult').textContent,text);};
- // Breakfast is only counted: a repeat and an unlisted code are let in too.
+ // Breakfast is only counted while the tour's PAX have not all eaten: a repeat and an unlisted code are let in too.
  await result(`MW1:${cards[0].token}`,'green',/ALLOW/,0);
  await result(`MW1:${cards[0].token}`,'green',/ALLOW.*already counted for breakfast, at 7:00 am/,3100);
  await result('MW1:unknown','green',/ALLOW.*open to all/);
@@ -507,6 +507,8 @@ test('scanner keeps checking cards offline with a full-screen result, then sends
  assert.match(d.querySelector('#scanResult').textContent,/Checked offline/);assert.equal(d.querySelector('#linkChip').textContent,'Offline');
  // The green flash clears in under a second and the next card is scanned straight away.
  const shown=Date.now();await waitFor(()=>d.querySelector('#flash').hidden);assert.ok(Date.now()-shown<1000,`green flash stayed ${Date.now()-shown} ms`);
+ // The scanner takes the next card a few milliseconds after the flash clears.
+ await new Promise(r=>setTimeout(r,50));
  d.querySelector('#scanResult').className='scan-result';send(`MW1:${cards[1].token}`);
  await waitFor(()=>d.querySelector('#scanResult').classList.contains('green'));assert.match(d.querySelector('#scanResult').textContent,/Person 2/);
  await new Promise(r=>setTimeout(r,3100));send(`MW1:${cards[0].token}`);
@@ -699,13 +701,13 @@ test('scanner: a tour number typed for a card with no number, online and offline
 // Live, 20–23 November 2026: offline phones turned away guests whose tour was in Karbala. See test/false-red.test.js.
 test('an offline phone lets in a card whose stay has the wrong dates while the tour is here, and finds mistyped numbers',async()=>{
  const f=await fixture();let dom;try{
- const t=await tour(f,2);await issue(f,t.id);
+ const t=await tour(f,3);await issue(f,t.id);
  const december=randomUUID();f.db.prepare("INSERT INTO tours(id,tour_id,office,arrival,departure,pax,source,created_at) VALUES(?,'26/3205','FH Kuwait','2026-12-21','2026-12-26',2,'sheets',?)").run(december,f.getTime().toISOString());
  const {cards}=await issue(f,december);f.setTime('2026-10-21T10:00:00Z');
  dom=domFor(f,'/scanner',{signedIn:false});const w=dom.window,d=w.document,online=w.fetch;let offline=false;
  Object.defineProperty(w.crypto,'subtle',{value:globalThis.crypto.subtle});w.TextEncoder=TextEncoder;
  w.fetch=async(url,options)=>{if(offline)throw new TypeError('Failed to fetch');return online(url,options);};
- await waitFor(()=>/4 cards on this phone/.test(d.querySelector('#scannerStatus')?.textContent||''));
+ await waitFor(()=>/5 cards on this phone/.test(d.querySelector('#scannerStatus')?.textContent||''));
  const shown=()=>d.querySelector('#scanResult'),send=async(code,typed=false)=>{shown().className='scan-result';
   if(typed){d.querySelector('#cardNumber').value=code;submit(w,d.querySelector('#numberScan'));}else{d.querySelector('#manualCode').value=code;submit(w,d.querySelector('#manualScan'));}
   await waitFor(()=>/green|red/.test(shown().className));const text=shown().textContent;await new Promise(r=>setTimeout(r,1900));return text;};
@@ -724,6 +726,28 @@ test('an offline phone lets in a card whose stay has the wrong dates while the t
  offline=false;d.dispatchEvent(new w.Event('visibilitychange'));
  await waitFor(()=>JSON.parse(w.localStorage.getItem('mawaidScanQueue')).length===0);
  assert.deepEqual(f.db.prepare('SELECT reason FROM scan_logs ORDER BY id').all().map(r=>r.reason),['admitted','admitted','admitted']);
+ }finally{dom?.window.close();f.close();}
+});
+
+test('an offline phone stops a tour at its official PAX, replacement cards included',async()=>{
+ const f=await fixture();let dom;try{
+ const t=await tour(f,2),lost=(await f.admin.post('/api/tours').send({tour_id:'26/3205',pax:2,arrival:'2026-10-21',departure:'2026-10-23'}).expect(201)).body;
+ const cards=[...(await issue(f,lost.id)).cards,...(await issue(f,t.id)).cards];f.setTime('2026-10-21T04:00:00Z');
+ dom=domFor(f,'/scanner',{signedIn:false});const w=dom.window,d=w.document,online=w.fetch;let offline=false;
+ Object.defineProperty(w.crypto,'subtle',{value:globalThis.crypto.subtle});w.TextEncoder=TextEncoder;
+ w.fetch=async(url,options)=>{if(offline)throw new TypeError('Failed to fetch');return online(url,options);};
+ await waitFor(()=>/4 cards on this phone/.test(d.querySelector('#scannerStatus')?.textContent||''));
+ const shown=()=>d.querySelector('#scanResult'),send=async card=>{shown().className='scan-result';d.querySelector('#manualCode').value=`MW1:${card.token}`;submit(w,d.querySelector('#manualScan'));
+  await waitFor(()=>/green|red/.test(shown().className));const text=shown().textContent;await new Promise(r=>setTimeout(r,1400));return text;};
+ // One guest is let in by the server, the next by the phone alone: it counts both.
+ assert.match(await send(cards[0]),/ALLOW/);offline=true;
+ assert.match(await send(cards[2]),/ALLOW.*Checked offline/);
+ assert.match(await send(cards[1]),/DO NOT ADMIT.*Every guest counted for this meal has already eaten.*Checked offline/);
+ assert.match(await send(cards[0]),/ALREADY SCANNED/);
+ // Back online, the server records the same results.
+ offline=false;d.dispatchEvent(new w.Event('visibilitychange'));
+ await waitFor(()=>JSON.parse(w.localStorage.getItem('mawaidScanQueue')).length===0);
+ assert.deepEqual(f.db.prepare('SELECT reason FROM scan_logs ORDER BY id').all().map(r=>r.reason),['admitted','admitted','meal_pax_full','already_scanned']);
  }finally{dom?.window.close();f.close();}
 });
 

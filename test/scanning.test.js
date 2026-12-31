@@ -19,11 +19,11 @@ test('a stay ends on its departure day; extending a stay is no longer offered',a
 
 test('duplicate scans report when the meal was first served',async()=>{
  const f=await fixture();try{
- const t=await tour(f,1),{cards}=await issue(f,t.id);
+ const t=await tour(f,2),{cards}=await issue(f,t.id);
  f.setTime('2026-10-21T09:30:00Z');const first=await scan(f,cards[0].token);f.setTime('2026-10-21T09:50:00Z');
  const again=await scan(f,cards[0].token);
  assert.equal(again.body.reason,'already_scanned');assert.equal(again.body.firstScannedAt,first.body.scanned_at);assert.equal(again.body.status,'red');
- // At breakfast a repeat is let in, still showing when the person was first counted.
+ // At breakfast a repeat is let in until the tour's PAX have eaten, still showing when the person was first counted.
  f.setTime('2026-10-22T04:00:00Z');const breakfast=await scan(f,cards[0].token);f.setTime('2026-10-22T04:20:00Z');
  const repeat=await scan(f,cards[0].token);
  assert.deepEqual([repeat.body.reason,repeat.body.status,repeat.body.firstScannedAt],['breakfast_repeat','green',breakfast.body.scanned_at]);
@@ -56,7 +56,7 @@ test('gate phones download current cards once, then only what changed',async()=>
  const full=(await f.scanner.get('/api/scanner/data').expect(200)).body;
  assert.equal(full.full,true);assert.equal(full.hash,'hex');assert.equal(full.meal,'breakfast');
  assert.deepEqual(full.cards.map(c=>c[0]).sort(),cards.map(c=>hex(c.token)).sort());
- assert.deepEqual(full.tours,[[t.id,'2026-10-21','2026-10-23',2,1,[['2026-10-21','2026-10-23']],null,null]]);assert.ok(!JSON.stringify(full).includes('FH Kuwait'),'no office names');
+ assert.deepEqual(full.tours,[[t.id,'2026-10-21','2026-10-23',2,1,[['2026-10-21','2026-10-23']],null,1,2]]);assert.ok(!JSON.stringify(full).includes('FH Kuwait'),'no office names');
  await scan(f,cards[0].token);
  const next=replaceCard(f,cards[0]);
  const poll=(await f.scanner.get(`/api/scanner/data?cards=${full.cardCursor}&admissions=${full.admissionCursor}&date=${full.date}`).expect(200)).body;
